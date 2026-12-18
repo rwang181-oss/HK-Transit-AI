@@ -61,6 +61,7 @@ export function estimateRemainingWalkMinutes(
 export interface RecalculateJourneyEtaInput {
   nowMs: number;
   remainingWalkMeters: number;
+  plannedWalkMinutes?: number;
   walkingSpeedMps: number;
   remainingWaitMinutes: number;
   remainingRideMinutes: number;
@@ -69,7 +70,7 @@ export interface RecalculateJourneyEtaInput {
 }
 
 export function recalculateJourneyEta(input: RecalculateJourneyEtaInput): JourneyArrivalWindow {
-  const walkingMinutes = estimateRemainingWalkMinutes(
+  const walkingMinutes = input.plannedWalkMinutes ?? estimateRemainingWalkMinutes(
     Math.max(0, input.remainingWalkMeters),
     input.walkingSpeedMps
   );

@@ -38,7 +38,16 @@ export function journeyMapLayers(id: string, geometry: JourneyGeometryPoint[]) {
     if (!sameLocation(start, geometry[first])) {
       paths.push({ id: id + ':access', points: geometry.slice(0, first + 1), dashed: true });
     }
-    paths.push({ id, points: geometry.slice(first, last + 1) });
+    let startIndex = first;
+    for (let i = first + 1; i < last; i++) {
+      if (geometry[i].kind !== 'walk') continue;
+      if (i - 1 > startIndex) paths.push({ id: id + ':ride:' + i, points: geometry.slice(startIndex, i) });
+      const beginWalk = i - 1;
+      while (i < last && geometry[i].kind === 'walk') i++;
+      paths.push({ id: id + ':walk:' + i, points: geometry.slice(beginWalk, i+1), dashed: true });
+      startIndex = i;
+    }
+    if (startIndex < last) paths.push({ id, points: geometry.slice(startIndex, last + 1) });
     if (!sameLocation(end, geometry[last])) {
       paths.push({ id: id + ':egress', points: geometry.slice(last), dashed: true });
     }

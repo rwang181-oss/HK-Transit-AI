@@ -35,7 +35,9 @@ export interface IndexedRoute {
   bound: 'O' | 'I';
   routeVariant?: string;
   /** Weekday mask (Monday first), first and last origin departures in HK minutes. */
-  windows?: [number, number, number][];
+  windows?: [number, number, number, number?][];
+  /** At each station, downstream terminus sequence plus first and last trains. */
+  railHours?: [number, number, number][][];
   names?: [string, string, string, string];
   stopOverrides?: Record<number, string>;
   hubs: string[];
@@ -70,7 +72,18 @@ export interface JourneyIndexBundle {
   routeNeighbors: Record<string, IndexedTransferPoint[]>;
 }
 
+export interface JourneyWalk {
+  meters: number;
+  minutes: number;
+  source: 'routed' | 'estimated';
+  geometry?: { lat: number; lng: number }[];
+  exit?: string;
+  insideMinutes?: number;
+}
+
 export interface IndexedJourneyLeg {
+  walk?: JourneyWalk;
+  waitMinutes?: number;
   provider: ProviderId;
   route: string;
   bound: 'O' | 'I';
@@ -104,6 +117,8 @@ export interface IndexedJourneyOption {
   rideMinutes: number;
   transferMinutes: number;
   transferWaitMinutes: number;
+  access?: JourneyWalk;
+  egress?: JourneyWalk;
   walkToStationMin: number;
   walkToStationMeters: number;
   walkFromStationMin: number;

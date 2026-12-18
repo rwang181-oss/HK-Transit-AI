@@ -16,6 +16,7 @@ import {
 import { haversineMeters } from '@/src/journey/graph/travelTime';
 import type { JourneyArrivalWindow } from '@/src/journey/model/types';
 import {
+  remainingFootpathMeters,
   advanceNavigationProgress,
   resolveRemainingNavigationSegments,
   resolveNavigationTarget,
@@ -69,6 +70,15 @@ function navigationErrorForLocationStatus(status: LocationStatus): string | null
   return null;
 }
 
+function activeWalk(option: NavigationJourneyOption, phase: NavigationPhase, activeLegIndex: number) {
+  if (phase === 'walkingToDestination') return option.egress;
+  if (phase === 'walkingToTransit') return option.access;
+  if (phase !== 'walkingTransfer') return undefined;
+  const legs = option.itinerary.legs;
+  const next = legs.filter(l=>l.kind==='ride')[activeLegIndex];
+  return legs[legs.findIndex(leg=>leg===next)-1]?.walk;
+}
+
 function calculateLiveTiming(
   phase: NavigationPhase,
   activeLegIndex: number,
@@ -104,18 +114,18 @@ function calculateLiveTiming(
     option.itinerary.legs,
     destination
   );
+  const walk = activeWalk(option, phase, activeLegIndex);
   const toTransitTargetMeters = position && target
-    ? haversineMeters(position.lat, position.lng, target.lat, target.lng)
+    ? remainingFootpathMeters(walk, position, target)
     : phase === 'walkingTransfer'
-      ? fallbackTransferMeters
+      ? walk?.meters ?? fallbackTransferMeters
       : option.walkToStationMeters;
   const toDestinationMeters = position
-    ? haversineMeters(position.lat, position.lng, destination.lat, destination.lng)
+    ? remainingFootpathMeters(option.egress, position, destination)
     : option.walkFromStationMeters;
-  const walkToBoardMinutes = estimateRemainingWalkMinutes(
-    Math.max(0, toTransitTargetMeters),
-    speed.speedMps
-  );
+  const walkToBoardMinutes = walk?.meters && speed.acceptedSamples < 2
+    ? walk.minutes * toTransitTargetMeters / walk.meters
+    : estimateRemainingWalkMinutes(Math.max(0, toTransitTargetMeters), speed.speedMps);
   const boardingWalkMinutes = phase === 'walkingToTransit' || phase === 'walkingTransfer'
     ? walkToBoardMinutes
     : 0;
@@ -128,7 +138,8 @@ function calculateLiveTiming(
     ? {
         ...estimateDynamicDeparture({
           nowMs,
-          departureAtMs: phaseStartedAtMs + fallbackHeadwayMinutes * 60_000,
+          departureAtMs: phaseStartedAtMs + (currentRide?.waitMinutes == null
+            ? fallbackHeadwayMinutes : segment.accessTransferMinutes + currentRide.waitMinutes) * 60_000,
           walkMinutes: boardingWalkMinutes,
           fallbackHeadwayMinutes,
         }),
@@ -142,7 +153,10 @@ function calculateLiveTiming(
       });
   const currentRideMinutes = currentRide?.minutes || 0;
   const totalTransferCount = Math.max(0, rideLegs.length - 1);
-  const remainingTransferWaitMinutes = totalTransferCount > 0
+  const laterRides = rideLegs.slice(activeLegIndex + 1);
+  const remainingTransferWaitMinutes = laterRides.every(ride=>ride.waitMinutes != null)
+    ? laterRides.reduce((sum,ride)=>sum+(ride.waitMinutes ?? 0),0)
+    : totalTransferCount > 0
     ? option.transferWaitMinutes * segment.transferCount / totalTransferCount
     : 0;
   const remainingTransferBufferMinutes = segment.transferMinutes + remainingTransferWaitMinutes;
@@ -181,7 +195,17 @@ function calculateLiveTiming(
       break;
   }
 
+  let plannedWalkMinutes: number | undefined;
+  if (option.egress && speed.acceptedSamples < 2) {
+    if (phase === 'walkingToDestination') {
+      plannedWalkMinutes = option.egress.meters
+        ? option.egress.minutes * toDestinationMeters / option.egress.meters : undefined;
+    } else if (phase !== 'idle' && phase !== 'arrived') {
+      plannedWalkMinutes = boardingWalkMinutes + option.egress.minutes;
+    }
+  }
   const arrival = recalculateJourneyEta({
+    plannedWalkMinutes,
     nowMs,
     remainingWalkMeters,
     walkingSpeedMps: speed.speedMps,
@@ -198,7 +222,7 @@ function calculateLiveTiming(
       ? dynamicDeparture.catchable
       : true,
     departureStatus: phase === 'walkingToTransit' || phase === 'walkingTransfer' || phase === 'waiting'
-      ? dynamicDeparture.status
+      ? option.waitStatus==='live' ? dynamicDeparture.status : option.waitStatus
       : option.waitStatus,
   };
 }
@@ -228,7 +252,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     if (
       (phase === 'walkingToTransit' || phase === 'walkingTransfer') &&
       target &&
-      haversineMeters(position.lat, position.lng, target.lat, target.lng) <= 80
+      remainingFootpathMeters(activeWalk(current.option,phase,activeLegIndex), position,target) <= 35
     ) {
       const progress = advanceNavigationProgress(
         { phase, activeLegIndex },
@@ -240,7 +264,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     if (
       phase === 'walkingToDestination' &&
       target &&
-      haversineMeters(position.lat, position.lng, target.lat, target.lng) <= 45
+      remainingFootpathMeters(current.option.egress, position,target) <= 25
     ) {
       const progress = advanceNavigationProgress(
         { phase, activeLegIndex },

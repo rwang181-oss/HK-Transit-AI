@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const railTimes = require('../src/data/mtr_hours.json');
 const busTimes = require('../src/data/bus_times.json');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -7,7 +8,9 @@ const ROOT = path.join(__dirname, '..');
 const DEFAULT_OUT_DIR = path.join(ROOT, 'public', 'data', 'journey');
 const CELL_DEGREES = 0.01;
 const MERGE_CELL_DEGREES = 0.005;
-const MAX_SAME_NAME_MERGE_DISTANCE_M = 350;
+// A common station name can span several streets. Keep the boarding pole
+// at its own location, and let the planner price the walk between stops.
+const MAX_SAME_NAME_MERGE_DISTANCE_M = 20;
 
 const MODE_SPEED = {
   KMB: { kmh: 20, dwell: 0.6, circuity: 1.45 },
@@ -63,6 +66,23 @@ function estimateLegMinutes(from, to, provider) {
   const km = meters / 1000;
   const config = MODE_SPEED[provider] || MODE_SPEED.KMB;
   return Math.max(1, ((km * config.circuity) / config.kmh) * 60 + config.dwell);
+}
+
+// Infer adjacent running times from the same last train passing two stations.
+// Compare both directions to reduce the effect of minute rounding. Never compare
+// different termini, and fall back to the distance model when there is no match.
+function railSectionMinutes(line, a, b) {
+  const times = railTimes[line] || {};
+  const deltas = [];
+  for (const [dest, hours] of Object.entries(times[a] || {})) {
+    const other = times[b]?.[dest];
+    if (!other) continue;
+    const delta = Math.abs(other[1] - hours[1]);
+    if (delta >= 1 && delta <= 15) deltas.push(delta);
+  }
+  if (!deltas.length) return null;
+  deltas.sort((x, y) => x - y);
+  return (deltas[Math.floor(deltas.length / 2)] + deltas[Math.floor((deltas.length - 1) / 2)]) / 2;
 }
 
 function stableHash(input) {
@@ -288,7 +308,9 @@ function buildJourneyIndex(topologies, options = {}) {
     for (let index = 1; index < hubIds.length; index += 1) {
       const previous = hubById.get(hubIds[index - 1]);
       const current = hubById.get(hubIds[index]);
-      const segment = previous && current ? estimateLegMinutes(previous, current, first.provider) : 3;
+      const railMinutes = first.provider === 'MTR'
+        ? railSectionMinutes(first.route, links[index - 1].stopId, links[index].stopId) : null;
+      const segment = railMinutes ?? (previous && current ? estimateLegMinutes(previous, current, first.provider) : 3);
       cumulativeMinutes.push(Number((cumulativeMinutes[index - 1] + segment).toFixed(3)));
     }
 
@@ -305,7 +327,13 @@ function buildJourneyIndex(topologies, options = {}) {
     }
     const endpoint = endpoints.get(routeKey);
     const windows = endpoint?.windows?.length ? endpoint.windows : matched ? timing[2] : undefined;
+    const railHours = first.provider === 'MTR' && links.map(({ stopId }, seq) =>
+      Object.entries(railTimes[first.route]?.[stopId] || {})
+        .map(([terminus, hours]) => [links.findIndex(r => r.stopId === terminus), ...hours])
+        .filter(([end]) => end > seq)
+    );
     routes[routeKey] = {
+      ...(railHours && { railHours }),
       ...(windows && { windows }),
       ...(endpoint && { names: [endpoint.orig_en, endpoint.orig_tc, endpoint.dest_en, endpoint.dest_tc] }),
       ...(Object.keys(stopOverrides).length && { stopOverrides }),
@@ -378,7 +406,7 @@ function compactNetwork(index) {
   ]);
   const services = Object.values(index.routes).map(route => [
     route.routeKey, route.hubs.map(id => offsets.get(id)), route.cumulativeMinutes,
-    route.names, route.stopOverrides, route.windows,
+    route.names, route.stopOverrides, route.windows, ...(route.railHours ? [route.railHours] : []),
   ]);
   return {
     'stations.json': { meta: index.meta, stations, places: require('../src/data/places.json') },

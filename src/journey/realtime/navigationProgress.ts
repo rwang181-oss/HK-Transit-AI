@@ -1,3 +1,33 @@
+import type { Coordinate } from '../model/types';
+import type { JourneyWalk } from '../index/types';
+import { haversineMeters } from '../graph/travelTime';
+
+// Project the GPS sample onto the planned path. The nearest point may be
+// midway along a footbridge, so checking only vertices can skip a detour.
+export function remainingFootpathMeters(walk: JourneyWalk | undefined, position: Coordinate, target: Coordinate): number {
+  const direct = haversineMeters(position.lat, position.lng, target.lat, target.lng);
+  const path = walk?.geometry;
+  if (direct < 5 || !walk || !path || path.length < 2) return direct;
+  const lonScale = 111195 * Math.cos(position.lat * Math.PI / 180);
+  let nearest = Infinity, travelled = 0, total = 0;
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i-1], b = path[i];
+    const x = (a.lng - position.lng) * lonScale, y = (a.lat - position.lat) * 111195;
+    const dx = (b.lng-a.lng)*lonScale, dy = (b.lat-a.lat)*111195;
+    const length = Math.hypot(dx, dy);
+    if (!length) continue;
+    const t = Math.max(0,Math.min(1, -(x*dx+y*dy)/(length*length)));
+    const gap = Math.hypot(x+t*dx, y+t*dy);
+    if (gap < nearest) {
+      nearest = gap;
+      travelled = total + t*length;
+    }
+    total += length;
+  }
+  if (!total || nearest > 60) return direct*1.35;
+  return Math.max(direct, nearest + walk.meters * (1-travelled/total));
+}
+
 export type NavigationPhase =
   | 'idle'
   | 'walkingToTransit'

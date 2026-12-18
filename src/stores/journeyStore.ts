@@ -62,6 +62,8 @@ function hasCoordinates(value: { lat: number; lng: number }): boolean {
 export type EtaStatus = 'live' | 'estimated' | 'unavailable';
 
 export interface JourneyOption {
+  access?: import('../journey/index/types').JourneyWalk;
+  egress?: import('../journey/index/types').JourneyWalk;
   id: string;
   totalMinutes: number;
   walkingMinutes: number;

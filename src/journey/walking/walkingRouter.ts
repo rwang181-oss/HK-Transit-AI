@@ -162,6 +162,9 @@ export function createWalkingRouter(options: WalkingRouterOptions = {}) {
             { lat: to.lat, lon: to.lng, type: 'break' },
           ],
           costing: 'pedestrian',
+          // Use the same 70 m/min baseline as the local estimate. The router
+          // accounts for pedestrian links and penalties along the actual path.
+          costing_options: { pedestrian: { walking_speed: 4.2 } },
           units: 'kilometers',
         }),
       });

@@ -1,0 +1,166 @@
+import type { JourneyMode } from '../model/types';
+import { expectedWait, journeyGeometry, rideServiceSequence, routeStopId, runsNear } from './itinerary';
+import { estimateWalk, transferLeg } from './pedestrian';
+import type {
+  IndexedJourneyLeg,
+  IndexedJourneyOption,
+  JourneyIndexBundle,
+  JourneyPoint,
+  JourneyWalk,
+} from './types';
+import { getRouteServiceKey } from '../providers/types';
+
+export function serviceFor(index: JourneyIndexBundle, leg: IndexedJourneyLeg) {
+  return index.routes[getRouteServiceKey(leg.provider, leg.route, leg.bound, leg.routeVariant)];
+}
+
+function arrivalWindow(totalMinutes: number, nowMs: number) {
+  const estimatedArrivalMs = nowMs + totalMinutes * 60_000;
+  return {
+    estimatedArrivalMs,
+    earliestArrivalMs: Math.max(nowMs, estimatedArrivalMs - 2 * 60_000),
+    latestArrivalMs: estimatedArrivalMs + 5 * 60_000,
+    remainingMinutes: totalMinutes,
+    confidence: 'estimated' as const,
+  };
+}
+
+interface Timings {
+  access: JourneyWalk;
+  egress: JourneyWalk;
+  transfers: JourneyWalk[];
+  departure?: {
+    minutes: number;
+    departureAtMs: number;
+    status: IndexedJourneyOption['waitStatus'];
+    catchable: boolean;
+  };
+}
+
+// Use a single elapsed-time clock for both search stages. A transfer walk is
+// part of the displayed walking total and must never be added twice.
+export function priceJourney(
+  index: JourneyIndexBundle,
+  from: JourneyPoint,
+  to: JourneyPoint,
+  rides: IndexedJourneyLeg[],
+  nowMs: number,
+  timings?: Timings
+): IndexedJourneyOption | null {
+  const first = rides[0];
+  const boardHub = index.hubById.get(first.fromHubId)!;
+  const alightHub = index.hubById.get(rides[rides.length - 1].toHubId)!;
+  const access = timings?.access ?? estimateWalk(from, boardHub);
+  const egress = timings?.egress ?? estimateWalk(alightHub, to);
+  const walks = [access, egress];
+  const legs: IndexedJourneyLeg[] = [];
+  let elapsed = access.minutes;
+  let transferWaitMinutes = 0,
+    waitMin = 0,
+    transferMinutes = 0;
+  let rideMinutes = 0;
+  for (const [i, ride] of rides.entries()) {
+    if (i) {
+      const prev = rides[i - 1];
+      const a = index.hubById.get(prev.toHubId)!;
+      const b = index.hubById.get(ride.fromHubId)!;
+      const walk = timings?.transfers[i - 1] ?? interchangeWalk(index, prev, ride);
+      if (walk.minutes || a.id !== b.id) legs.push(transferLeg(a, b, walk));
+      walks.push(walk);
+      transferMinutes += walk.minutes;
+      elapsed += walk.minutes;
+    }
+    const route = serviceFor(index, ride);
+    const atStop = nowMs + elapsed * 60_000;
+    if (!route || !runsNear(route, ride.fromSeq!, atStop, ride.toSeq)) return null;
+    const wait =
+      !i && timings?.departure?.status === 'live'
+        ? Math.max(0, timings.departure.minutes - access.minutes)
+        : expectedWait(route, ride.fromSeq!, atStop, ride.toSeq);
+    if (i) transferWaitMinutes += wait;
+    else waitMin = wait;
+    legs.push({ ...ride, waitMinutes: wait });
+    rideMinutes += ride.minutes;
+    elapsed += wait + ride.minutes;
+  }
+
+  const walkingMinutes = access.minutes + transferMinutes + egress.minutes;
+  const walkingMeters = Math.round(walks.reduce((sum, walk) => sum + walk.meters, 0));
+  const routed = walks.every((walk) => walk.source === 'routed');
+  const totalMinutes = Math.round(elapsed + egress.minutes);
+  const waitStatus = timings?.departure?.status || 'estimated';
+  const nextBusMin = access.minutes + waitMin;
+  const transfers = rides.length - 1;
+  const id = [
+    rideServiceSequence(rides),
+    ...rides.map((leg) => leg.fromHubId + ':' + leg.fromSeq + '-' + leg.toSeq),
+  ].join('|');
+  const notes: IndexedJourneyOption['notes'] = ['estimatedComfort'];
+  if (!routed) notes.push('approximateWalkingGeometry');
+  if (waitStatus !== 'live' || transfers) notes.push('estimatedWait');
+  return {
+    id,
+    totalMinutes,
+    walkingMinutes,
+    walkingMeters,
+    walkingSource: routed ? 'routed' : 'estimated',
+    rideMinutes,
+    transferMinutes,
+    transferWaitMinutes,
+    access,
+    egress,
+    walkToStationMin: access.minutes,
+    walkToStationMeters: Math.round(access.meters),
+    walkFromStationMin: egress.minutes,
+    walkFromStationMeters: Math.round(egress.meters),
+    waitMin,
+    waitStatus,
+    catchable: timings?.departure?.catchable ?? true,
+    nextBusMin,
+    departureAtMs: waitStatus === 'live' ? timings!.departure!.departureAtMs : nowMs + nextBusMin * 60_000,
+    fallbackHeadwayMinutes: Math.max(
+      1,
+      expectedWait(serviceFor(index, first), first.fromSeq!, nowMs + access.minutes * 60_000, first.toSeq) *
+        2
+    ),
+    itinerary: {
+      totalMinutes: Math.round(rideMinutes + transferMinutes),
+      transfers,
+      isDirect: !transfers,
+      legs,
+    },
+    boardStopId: routeStopId(serviceFor(index, first), first.fromSeq!, boardHub),
+    boardProvider: first.provider,
+    boardRoute: first.route,
+    boardBound: first.bound,
+    boardRouteVariant: first.routeVariant,
+    boardHub,
+    alightHub,
+    geometry: journeyGeometry(index, from, to, legs, access.geometry, egress.geometry),
+    comfortMetrics: {
+      outdoorExposureMinutes: Math.round(walkingMinutes + waitMin + transferWaitMinutes),
+      indoorTransitMinutes: 0,
+      walkingBurden: walkingMinutes <= 8 ? 'low' : walkingMinutes <= 18 ? 'medium' : 'high',
+      weatherPenalty: 0,
+      score: 0,
+      confidence: 'estimated',
+      reasons: ['estimatedComfort'],
+    },
+    comfortScores: Object.fromEntries(
+      ['recommended', 'fastest', 'shade', 'rain', 'indoor'].map((mode) => [mode, 0])
+    ) as Record<JourneyMode, number>,
+    arrivalWindow: arrivalWindow(totalMinutes, nowMs),
+    notes,
+  };
+}
+
+export function interchangeWalk(
+  index: JourneyIndexBundle,
+  a: IndexedJourneyLeg,
+  b: IndexedJourneyLeg
+): JourneyWalk {
+  if (a.toHubId === b.fromHubId && a.provider === 'MTR' && b.provider === 'MTR') {
+    return { meters: 0, minutes: 3, insideMinutes: 3, source: 'estimated' };
+  }
+  return estimateWalk(index.hubById.get(a.toHubId)!, index.hubById.get(b.fromHubId)!);
+}

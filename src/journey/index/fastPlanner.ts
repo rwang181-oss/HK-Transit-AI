@@ -1,6 +1,7 @@
-import { journeyGeometry, rideLeg, rideServiceSequence, routeStopId, runsNear } from './itinerary';
-import type { ProviderId } from '../providers/types';
-import type { JourneyMode, JourneyPolicy } from '@/src/journey/model/types';
+import { expectedWait, rideLeg, rideServiceSequence, runsNear } from './itinerary';
+import { priceJourney } from './timing';
+import { stationLinks } from './pedestrian';
+import type { JourneyPolicy } from '@/src/journey/model/types';
 import { haversineMeters } from '../graph/travelTime';
 import { applyJourneyPolicy } from '../planner/routePolicies';
 import type {
@@ -21,14 +22,6 @@ const WALK_METERS_PER_MINUTE = 70;
 const DEFAULT_MAX_RESULTS = 5;
 const DEFAULT_MAX_HUB_CANDIDATES = 28;
 const DEFAULT_MAX_TRANSFER_EXPANSIONS = 300;
-const TRANSFER_WAIT_MINUTES = 4;
-const DEFAULT_WAIT_MINUTES: Record<ProviderId, number> = {
-  KMB: 8,
-  CTB: 8,
-  GMB: 10,
-  MTR: 4,
-};
-
 interface NearbyHub {
   hub: IndexedHub;
   straightMeters: number;
@@ -102,12 +95,18 @@ function nearbyHubs(
     selectedIds.add(item.hub.id);
   }
   for (const item of nearby) {
-    if (selectedIds.has(item.hub.id) || !item.hub.members.some(member => member.provider === 'MTR')) continue;
-    const replace = selected.map(value => value.hub.members.some(member => member.provider === 'MTR')).lastIndexOf(false);
+    if (selectedIds.has(item.hub.id) || !item.hub.members.some((member) => member.provider === 'MTR'))
+      continue;
+    const replace = selected
+      .map((value) => value.hub.members.some((member) => member.provider === 'MTR'))
+      .lastIndexOf(false);
     if (replace >= 0) selected[replace] = item;
   }
-  return selected.sort((a,b) => Number(b.hub.members.some(m => m.provider === 'MTR')) -
-    Number(a.hub.members.some(m => m.provider === 'MTR')) || a.straightMeters - b.straightMeters);
+  return selected.sort(
+    (a, b) =>
+      Number(b.hub.members.some((m) => m.provider === 'MTR')) -
+        Number(a.hub.members.some((m) => m.provider === 'MTR')) || a.straightMeters - b.straightMeters
+  );
 }
 
 function rideMinutes(route: IndexedRoute, fromSeq: number, toSeq: number): number {
@@ -153,9 +152,14 @@ function candidateSignature(candidate: Candidate): string {
 function pushCandidate(output: Map<string, Candidate>, candidate: Candidate): void {
   const key = candidateSignature(candidate);
   const previous = output.get(key);
-  const rough = candidate.rideMinutes + candidate.walkToMeters / WALK_METERS_PER_MINUTE + candidate.walkFromMeters / WALK_METERS_PER_MINUTE;
+  const rough =
+    candidate.rideMinutes +
+    candidate.walkToMeters / WALK_METERS_PER_MINUTE +
+    candidate.walkFromMeters / WALK_METERS_PER_MINUTE;
   const previousRough = previous
-    ? previous.rideMinutes + previous.walkToMeters / WALK_METERS_PER_MINUTE + previous.walkFromMeters / WALK_METERS_PER_MINUTE
+    ? previous.rideMinutes +
+      previous.walkToMeters / WALK_METERS_PER_MINUTE +
+      previous.walkFromMeters / WALK_METERS_PER_MINUTE
     : Infinity;
   if (!previous || rough < previousRough) output.set(key, candidate);
 }
@@ -170,7 +174,8 @@ function buildDirectCandidates(
   for (const board of boardHubs) {
     for (const service of board.hub.services) {
       const route = index.routes[service.routeKey];
-      const boardMs = nowMs + board.straightMeters * WALK_ROUTE_FACTOR / WALK_METERS_PER_MINUTE * 60_000;
+      const boardMs =
+        nowMs + ((board.straightMeters * WALK_ROUTE_FACTOR) / WALK_METERS_PER_MINUTE) * 60_000;
       if (!route || !runsNear(route, service.seq, boardMs)) continue;
       const destination = findDestinationAfter(destinationByRoute.get(service.routeKey), service.seq);
       if (!destination || destination.hub.id === board.hub.id) continue;
@@ -198,136 +203,74 @@ function buildOneTransferCandidates(
   maxTransferExpansions: number,
   nowMs: number
 ): void {
-  outer: for (const board of boardHubs) {
-    for (const firstService of board.hub.services) {
-      const firstRoute = index.routes[firstService.routeKey];
-      const boardMs = nowMs + board.straightMeters * WALK_ROUTE_FACTOR / WALK_METERS_PER_MINUTE * 60_000;
-      if (!firstRoute || !runsNear(firstRoute, firstService.seq, boardMs)) continue;
-      for (const transferPoint of index.routeNeighbors[firstService.routeKey] || []) {
-        if (transferPoint.seq <= firstService.seq) continue;
-        const firstRideMinutes = rideMinutes(firstRoute, firstService.seq, transferPoint.seq);
-        if (!Number.isFinite(firstRideMinutes)) continue;
-        const transferHub = index.hubById.get(transferPoint.hubId);
-        if (!transferHub || transferHub.id === board.hub.id) continue;
-
-        for (const secondService of transferHub.services) {
-          if (stats.transferExpansions >= maxTransferExpansions) break outer;
-          if (secondService.routeKey === firstService.routeKey) continue;
-          const secondRoute = index.routes[secondService.routeKey];
-          if (!secondRoute || (firstRoute.provider === secondRoute.provider && firstRoute.route === secondRoute.route)) continue;
-          const destination = findDestinationAfter(destinationByRoute.get(secondService.routeKey), secondService.seq);
-          if (!destination || destination.hub.id === transferHub.id || destination.hub.id === board.hub.id) continue;
-          const transferMs = boardMs + (DEFAULT_WAIT_MINUTES[firstRoute.provider] + firstRideMinutes) * 60_000;
-          if (!runsNear(secondRoute, secondService.seq, transferMs)) continue;
-          stats.transferExpansions += 1;
-          const secondRideMinutes = rideMinutes(secondRoute, secondService.seq, destination.seq);
-          if (!Number.isFinite(secondRideMinutes)) continue;
-
-          pushCandidate(output, {
-            boardHub: board.hub,
-            alightHub: destination.hub,
-            routeKeys: [firstService.routeKey, secondService.routeKey],
-            rideMinutes: firstRideMinutes + secondRideMinutes,
-            walkToMeters: board.straightMeters * WALK_ROUTE_FACTOR,
-            walkFromMeters: destination.straightMeters * WALK_ROUTE_FACTOR,
-            legs: [
-              rideLeg(firstRoute, board.hub, transferHub, firstRideMinutes, firstService.seq, transferPoint.seq),
-              rideLeg(secondRoute, transferHub, destination.hub, secondRideMinutes, secondService.seq, destination.seq),
-            ],
-          });
+  // A terminus can be a useful interchange even if no other route shares
+  // its pole. Find rail feeders in both directions before busy same-stop pairs.
+  const nearbyRail = stationLinks(index);
+  const connected = new Map<string, IndexedHub[]>();
+  for (const [id, hubs] of nearbyRail) {
+    const useful = hubs.filter((hub) =>
+      hub.services.some((service) => destinationByRoute.has(service.routeKey))
+    );
+    if (useful.length) connected.set(id, useful);
+  }
+  // Cover nearby feeder stops before allocating the remaining work to
+  // corridors with many bus services at a single pole.
+  const priority = (item: NearbyHub) =>
+    item.straightMeters - (item.hub.members.some((m) => m.provider === 'GMB') ? 250 : 0);
+  const ordered = [...boardHubs].sort((a, b) => priority(a) - priority(b));
+  for (const phase of ['lastMile', 'firstMile', 'sameStop']) {
+    const crossing = phase !== 'sameStop';
+    const share = phase === 'lastMile' ? 0.25 : phase === 'firstMile' ? 0.65 : 1;
+    const budget = Math.ceil(maxTransferExpansions * share);
+    outer: for (const board of ordered) {
+      const railStart = board.hub.members.some((m) => m.provider === 'MTR');
+      if (crossing && (phase === 'lastMile') !== railStart) continue;
+      for (const firstService of board.hub.services) {
+        if (stats.transferExpansions >= budget) break outer;
+        const firstRoute = index.routes[firstService.routeKey];
+        const boardMs =
+          nowMs + ((board.straightMeters * WALK_ROUTE_FACTOR) / WALK_METERS_PER_MINUTE) * 60_000;
+        if (!firstRoute || !runsNear(firstRoute, firstService.seq, boardMs)) continue;
+        for (let seq = firstService.seq + 1; seq < firstRoute.hubs.length; seq++) {
+          const id = firstRoute.hubs[seq];
+          const arriving = index.hubById.get(id);
+          if (!arriving || id === board.hub.id) continue;
+          const boards = crossing ? connected.get(id) : [arriving];
+          if (!boards) continue;
+          for (const departing of boards) {
+            if (departing.id === board.hub.id) continue;
+            for (const second of departing.services) {
+              if (stats.transferExpansions >= budget) break outer;
+              const dest = findDestinationAfter(destinationByRoute.get(second.routeKey), second.seq);
+              if (!dest || [id, departing.id, board.hub.id].includes(dest.hub.id)) continue;
+              const next = index.routes[second.routeKey];
+              if (!next || (next.provider === firstRoute.provider && next.route === firstRoute.route))
+                continue;
+              const firstMin = rideMinutes(firstRoute, firstService.seq, seq);
+              const secondMin = rideMinutes(next, second.seq, dest.seq);
+              if (!Number.isFinite(firstMin + secondMin)) continue;
+              const transferTime =
+                boardMs + (firstMin + expectedWait(firstRoute, firstService.seq, boardMs, seq)) * 60_000;
+              if (!runsNear(next, second.seq, transferTime, dest.seq)) continue;
+              stats.transferExpansions++;
+              pushCandidate(output, {
+                boardHub: board.hub,
+                alightHub: dest.hub,
+                routeKeys: [firstService.routeKey, second.routeKey],
+                rideMinutes: firstMin + secondMin,
+                walkToMeters: board.straightMeters * WALK_ROUTE_FACTOR,
+                walkFromMeters: dest.straightMeters * WALK_ROUTE_FACTOR,
+                legs: [
+                  rideLeg(firstRoute, board.hub, arriving, firstMin, firstService.seq, seq),
+                  rideLeg(next, departing, dest.hub, secondMin, second.seq, dest.seq),
+                ],
+              });
+            }
+          }
         }
       }
     }
   }
-}
-
-function buildArrivalWindow(totalMinutes: number, nowMs: number) {
-  const estimatedArrivalMs = nowMs + totalMinutes * 60_000;
-  return {
-    estimatedArrivalMs,
-    earliestArrivalMs: Math.max(nowMs, estimatedArrivalMs - 2 * 60_000),
-    latestArrivalMs: estimatedArrivalMs + 5 * 60_000,
-    remainingMinutes: totalMinutes,
-    confidence: 'estimated' as const,
-  };
-}
-
-function estimatedComfort(walkingMinutes: number, rideMinutesValue: number, waitMin: number) {
-  return {
-    outdoorExposureMinutes: Math.round(walkingMinutes + waitMin),
-    indoorTransitMinutes: 0,
-    walkingBurden: walkingMinutes <= 8 ? 'low' as const : walkingMinutes <= 18 ? 'medium' as const : 'high' as const,
-    weatherPenalty: 0,
-    score: 0,
-    confidence: 'estimated' as const,
-    reasons: ['estimatedComfort'],
-  };
-}
-
-function candidateToOption(
-  index: JourneyIndexBundle,
-  candidate: Candidate,
-  from: JourneyPoint,
-  to: JourneyPoint,
-  ordinal: number
-): IndexedJourneyOption {
-  const firstLeg = candidate.legs[0];
-  const transfers = Math.max(0, candidate.legs.filter((leg) => leg.kind === 'ride').length - 1);
-  const waitMin = DEFAULT_WAIT_MINUTES[firstLeg.provider];
-  const transferWaitMinutes = transfers * TRANSFER_WAIT_MINUTES;
-  const walkToStationMeters = Math.round(candidate.walkToMeters);
-  const walkFromStationMeters = Math.round(candidate.walkFromMeters);
-  const walkToStationMin = walkToStationMeters ? Math.max(1, walkToStationMeters / WALK_METERS_PER_MINUTE) : 0;
-  const walkFromStationMin = walkFromStationMeters ? Math.max(1, walkFromStationMeters / WALK_METERS_PER_MINUTE) : 0;
-  const walkingMeters = walkToStationMeters + walkFromStationMeters;
-  const walkingMinutes = walkToStationMin + walkFromStationMin;
-  const rideMinutesValue = candidate.rideMinutes;
-  const totalMinutes = Math.round(walkingMinutes + rideMinutesValue + waitMin + transferWaitMinutes);
-  const nowMs = Date.now();
-  const boardStopId = routeStopId(index.routes[candidate.routeKeys[0]], firstLeg.fromSeq!, candidate.boardHub);
-  const geometry = journeyGeometry(index, from, to, candidate.legs);
-  const comfortScores = Object.fromEntries(
-    (['recommended', 'fastest', 'shade', 'rain', 'indoor'] as JourneyMode[]).map((mode) => [mode, 0])
-  ) as Record<JourneyMode, number>;
-
-  return {
-    id: `indexed-${candidate.routeKeys.join('-')}-${candidate.boardHub.id}-${candidate.alightHub.id}-${ordinal}`,
-    totalMinutes,
-    walkingMinutes,
-    walkingMeters,
-    walkingSource: 'estimated',
-    rideMinutes: rideMinutesValue,
-    transferMinutes: 0,
-    transferWaitMinutes,
-    walkToStationMin,
-    walkToStationMeters,
-    walkFromStationMin,
-    walkFromStationMeters,
-    waitMin,
-    waitStatus: 'estimated',
-    catchable: true,
-    nextBusMin: walkToStationMin + waitMin,
-    departureAtMs: nowMs + (walkToStationMin + waitMin) * 60_000,
-    fallbackHeadwayMinutes: waitMin,
-    itinerary: {
-      totalMinutes: Math.round(rideMinutesValue),
-      transfers,
-      isDirect: transfers === 0,
-      legs: candidate.legs,
-    },
-    boardStopId,
-    boardProvider: firstLeg.provider,
-    boardRoute: firstLeg.route,
-    boardBound: firstLeg.bound,
-    boardRouteVariant: firstLeg.routeVariant,
-    boardHub: candidate.boardHub,
-    alightHub: candidate.alightHub,
-    geometry,
-    comfortMetrics: estimatedComfort(walkingMinutes, rideMinutesValue, waitMin),
-    comfortScores,
-    arrivalWindow: buildArrivalWindow(totalMinutes, nowMs),
-    notes: ['approximateWalkingGeometry', 'estimatedComfort', 'estimatedWait'],
-  };
 }
 
 function serviceSequence(option: IndexedJourneyOption): string {
@@ -367,7 +310,10 @@ export function planFastJourney(
   if (!validCoordinate(from) || !validCoordinate(to)) return [];
   const maxResults = Math.max(1, options.maxResults ?? DEFAULT_MAX_RESULTS);
   const maxHubCandidates = Math.max(1, options.maxHubCandidates ?? DEFAULT_MAX_HUB_CANDIDATES);
-  const maxTransferExpansions = Math.max(0, options.maxTransferExpansions ?? DEFAULT_MAX_TRANSFER_EXPANSIONS);
+  const maxTransferExpansions = Math.max(
+    0,
+    options.maxTransferExpansions ?? DEFAULT_MAX_TRANSFER_EXPANSIONS
+  );
   const stats: FastPlannerStats = { nearbyHubChecks: 0, transferExpansions: 0 };
 
   const boardHubs = nearbyHubs(index, from, maxHubCandidates, stats);
@@ -377,11 +323,19 @@ export function planFastJourney(
 
   const nowMs = options.nowMs ?? Date.now();
   buildDirectCandidates(index, boardHubs, destinationByRoute, candidates, nowMs);
-  buildOneTransferCandidates(index, boardHubs, destinationByRoute, candidates, stats, maxTransferExpansions, nowMs);
-
-  const converted = [...candidates.values()].map((candidate, candidateIndex) =>
-    candidateToOption(index, candidate, from, to, candidateIndex)
+  buildOneTransferCandidates(
+    index,
+    boardHubs,
+    destinationByRoute,
+    candidates,
+    stats,
+    maxTransferExpansions,
+    nowMs
   );
+
+  const converted = [...candidates.values()]
+    .map((candidate) => priceJourney(index, from, to, candidate.legs, nowMs))
+    .filter((option): option is IndexedJourneyOption => !!option);
   options.onStats?.({ ...stats });
   return takeDiverseRanked(applyJourneyPolicy(converted, policy), maxResults);
 }

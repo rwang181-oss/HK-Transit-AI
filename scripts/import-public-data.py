@@ -1,11 +1,12 @@
 """Refresh local Hong Kong station/POI and bus estimates from the two official ZIP files.
-Usage: python3 scripts/import-public-data.py iGeoCom.zip gtfs.zip
+Usage: python3 scripts/import-public-data.py iGeoCom.zip gtfs.zip [mtr-hours-directory]
 Sources and matching rules are documented in docs/DATA_REFRESH.md.
 """
 import csv
 import hashlib
 import io
 import json
+import re
 import statistics
 import sys
 import zipfile
@@ -26,11 +27,15 @@ def write(name, value):
 def import_locations(archive):
     with zipfile.ZipFile(archive) as source:
         features = json.loads(source.read('iGeoCOM_POI.geojson'))['features']
-    rail, places = {}, []
+    rail, places, exits = {}, [], defaultdict(list)
     for feature in features:
         item = feature['properties']
         tc, en = item['CHINESENAME'], item['ENGLISHNAME']
         lng, lat = feature['geometry']['coordinates'][:2]
+        if item['TYPE'] == 'MTA':
+            match = re.fullmatch(r'(香港鐵路.+站)-([A-Z][0-9]*)進出口', tc or '')
+            if match:
+                exits[match[1]].append([match[2], lat, lng])
         if item['TYPE'] == 'RSN':
             rail[tc] = [lat, lng]
         if item['TYPE'] in {'MAL', 'TEI', 'HOS', 'MUS', 'PAR', 'LIB', 'STD', 'CHL'} and tc and en:
@@ -39,9 +44,38 @@ def import_locations(archive):
                  for r in read('mtr_stations.json') if r['code']}
     if len(positions) < 90 or len(places) < 500:
         raise ValueError('Incomplete iGeoCom archive')
+    entrances = {r['code']: sorted(exits['香港鐵路' + r['tc'].replace('茘', '荔') + '站'])
+                 for r in read('mtr_stations.json') if r['code']}
+    if sum(map(len, entrances.values())) < 400:
+        raise ValueError('Incomplete station entrances')
+    write('mtr_exits.json', entrances)
     write('mtr_positions.json', positions)
     write('places.json', places)
     print(f'{len(positions)} rail stations and {len(places)} local places')
+
+
+def import_rail_hours(directory):
+    """Extract first and last trains from MTR service hours pages saved by station ID."""
+    stations = {r['id']: r['code'] for r in read('mtr_stations.json') if r['code']}
+    times = defaultdict(dict)
+    for number, code in stations.items():
+        page = Path(directory) / (number + '.html')
+        if not page.is_file():
+            continue  # Airport Express shares three stations with the Tung Chung line
+        html = re.sub(r'<!--.*?-->', '', page.read_text(encoding='utf-8'), flags=re.S)
+        if f'class="js_station_{number}"' not in html:
+            raise ValueError('Different station returned for ' + code)
+        for line, table in re.findall(r'<h2 class="trainLine (\w+)".*?>(.*?)</table>', html, re.S):
+            for row in re.findall(r'<tr[^>]*>(.*?)</tr>', table, re.S):
+                dest = re.search(r'js_station_(\d+)', row)
+                clocks = re.findall(r'>\s*(\d{4})\s*<', row)
+                if not dest or dest[1] not in stations or len(clocks) != 2:
+                    continue
+                first, last = [int(x[:2]) * 60 + int(x[2:]) for x in clocks]
+                times[line].setdefault(code, {})[stations[dest[1]]] = [first, last + (1440 if last < first else 0)]
+    if len({stop for line in times.values() for stop in line}) < 90:
+        raise ValueError('Not enough MTR service hours pages')
+    write('mtr_hours.json', times)
 
 
 def minutes(value):
@@ -170,3 +204,5 @@ def import_bus_times(archive):
 if __name__ == '__main__':
     import_locations(sys.argv[1])
     import_bus_times(sys.argv[2])
+    if len(sys.argv) > 3:
+        import_rail_hours(sys.argv[3])

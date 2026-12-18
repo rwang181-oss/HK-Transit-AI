@@ -4,7 +4,7 @@
 
 - Walking sections use the pedestrian routing service when available. A distance-based estimate is shown while waiting or offline.
 - Map polylines connect journey waypoints and are not turn-by-turn paths.
-- Transfer edges are approximations.
+- Bus and minibus stops within 230 metres of a rail entrance are considered for a walking transfer. Pedestrian routing checks the street leg. Indoor travel uses entrance and station positions plus a time allowance. Elevators, gates and queues may change the actual time.
 - Matched KMB and Citybus trips use scheduled total durations and approximate weekly hours. Segment times, holiday service and transfers remain estimates. Other services use a distance and dwell-time model.
 
 ## Comfort model
@@ -20,7 +20,8 @@
 - Fallback wait values are shown as estimates rather than zero.
 - Minibus journeys use an estimated wait until the official stop-specific ETA is available. A changed stop ID causes the planner to keep the estimate.
 - The local search index includes transit stops and selected Hong Kong landmarks. Other address searches require a separate Nominatim request.
-- Station coordinates represent individual stations. Actual entrance locations and walking times vary.
+- MTR service hours and running times are inferred from first and last train timetables. Train connections after a feeder ride use estimated waits. Holiday changes, crowding, special services and temporary diversions can affect the journey.
+- Ordinary journey suggestions exclude untimed R routes departing the Coliseum or Happy Valley Racecourse. Their timetables depend on events. Route search still includes them.
 
 ## Live journey
 

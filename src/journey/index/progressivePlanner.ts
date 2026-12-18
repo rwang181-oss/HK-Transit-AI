@@ -39,6 +39,7 @@ export interface ProgressiveJourneySession {
 }
 
 export interface ProgressivePlannerDeps {
+  departureMs?: number;
   loadIndex?: () => Promise<JourneyIndexBundle>;
   planFast?: (
     index: JourneyIndexBundle,
@@ -198,6 +199,18 @@ export function createProductionRefinementDeps(
   return { routeWalking, fetchDeparture };
 }
 
+// A clock entry refers to the next occurrence in Hong Kong, independent of
+// the device time zone. A scheduled trip never consumes current vehicle ETAs.
+export function nextHongKongDeparture(input: string, now = Date.now()): number | null {
+  const match = /^([01]?\d|2[0-3]):?([0-5]\d)$/.exec(input.trim().normalize('NFKC'));
+  if (!match) return null;
+  const offset = 8 * 3600000;
+  const day = 24 * 3600000;
+  const midnight = Math.floor((now + offset) / day)*day - offset;
+  const time = midnight + (Number(match[1])*60 + Number(match[2])) * 60000;
+  return time < now ? time + day : time;
+}
+
 export function createProgressiveJourneySession(
   from: JourneyPoint,
   to: JourneyPoint,
@@ -205,10 +218,12 @@ export function createProgressiveJourneySession(
   deps: ProgressivePlannerDeps = {}
 ): ProgressiveJourneySession {
   const loadIndex = deps.loadIndex || (() => loadTransitNetwork());
-  const planFast = deps.planFast || planFastJourney;
+  const planFast = deps.planFast || ((index, origin, destination, choice) =>
+    planFastJourney(index, origin, destination, choice, { nowMs: deps.departureMs }));
   const refine = deps.refine || refineJourneyOptions;
   const refinementDeps = {
     ...(deps.refinementDeps || createProductionRefinementDeps()),
+    ...(deps.departureMs != null && { now: () => deps.departureMs!, scheduled: true }),
     ...(deps.onUpdate && { onUpdate: deps.onUpdate }),
     ...(deps.isActive && { isActive: deps.isActive }),
   };

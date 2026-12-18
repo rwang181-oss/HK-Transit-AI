@@ -11,6 +11,7 @@ interface JourneyOptionCardProps {
   policy: JourneyPolicy;
   selected: boolean;
   expanded: boolean;
+  scheduled?: boolean;
   hubName: (hubId: string) => string;
   onSelect: () => void;
   onToggle: () => void;
@@ -41,6 +42,7 @@ export function JourneyOptionCard({
   policy,
   selected,
   expanded,
+  scheduled,
   hubName,
   onSelect,
   onToggle,
@@ -65,8 +67,23 @@ export function JourneyOptionCard({
     : language === 'en'
       ? `${option.itinerary.transfers} transfer${option.itinerary.transfers === 1 ? '' : 's'}`
       : `換乘 ${option.itinerary.transfers} 次`;
+  const walkNotes = (walk?: JourneyOption['access']) => {
+    if (!walk) return '';
+    const details = [];
+    if (walk.exit) details.push(language === 'en' ? 'Exit ' + walk.exit : walk.exit + ' 出入口');
+    if (walk.insideMinutes) {
+      const minutes = Math.round(walk.insideMinutes);
+      details.push(language === 'en' ? 'incl. ~' + minutes + ' min in station' : '含站內約 ' + minutes + ' 分鐘');
+    }
+    if (walk.source === 'estimated' && walk.meters) details.push(language === 'en' ? 'estimated walk' : '步行估算');
+    return details.length ? ' · ' + details.join(' · ') : '';
+  };
+  const inside = option.access?.insideMinutes || option.egress?.insideMinutes ||
+    option.itinerary.legs.some(l=>l.walk?.insideMinutes);
   const walkingSourceLabel = option.walkingSource === 'routed'
-    ? language === 'en' ? 'Road-routed walk' : '按行人道路計算'
+    ? inside
+      ? language === 'en' ? 'Footpaths + estimated station time' : '按行人道路計算，站內時間為估算'
+      : language === 'en' ? 'Road-routed walk' : '按行人道路計算'
     : language === 'en' ? 'Walking estimate' : '步行時間為估算';
 
   return (
@@ -98,7 +115,7 @@ export function JourneyOptionCard({
               {t('journey.walk')} {Math.round(option.walkingMeters)} m · {Math.max(1, Math.round(option.walkingMinutes))} {t('eta.min')}
             </Text>
           )}
-          <Text style={styles.metric}>{t('journey.wait')} {Math.round(option.waitMin)} {t('eta.min')}</Text>
+          <Text style={styles.metric}>{t('journey.wait')} {Math.round(option.waitMin + (option.transferWaitMinutes || 0))} {t('eta.min')}</Text>
         </View>
 
         <View style={styles.statusRow}>
@@ -121,7 +138,7 @@ export function JourneyOptionCard({
                 <>{t('journey.walkToBoard', {
                   minutes: Math.max(1, Math.round(option.walkToStationMin)),
                   station: hubName(option.boardHub.id),
-                })} ({Math.round(option.walkToStationMeters)} m)</>
+                })} ({Math.round(option.walkToStationMeters)} m){walkNotes(option.access)}</>
               ) : t('journey.boardHere', { station: hubName(option.boardHub.id) })}
             </Text>
           </View>
@@ -130,8 +147,16 @@ export function JourneyOptionCard({
               <Text style={styles.stepIndex}>{index + 2}</Text>
               <Text style={styles.detailText}>
                 {leg.kind === 'transfer'
-                  ? t('journey.transferStep', { minutes: Math.round(leg.minutes) })
-                  : `${serviceName(leg)} · ${hubName(leg.fromHubId)} → ${hubName(leg.toHubId)}`}
+                  ? <>
+                      {t('journey.transferStep', { minutes: Math.round(leg.minutes) })}
+                      {leg.walk?.meters ? ' (' + Math.round(leg.walk.meters) + ' m)' : ''}
+                      {walkNotes(leg.walk)}
+                    </>
+                  : <>
+                      {serviceName(leg)} · {hubName(leg.fromHubId)} → {hubName(leg.toHubId)}
+                      {'\n'}{language === 'en' ? 'Ride ~' : '車程約 '}{Math.round(leg.minutes)} {t('eta.min')}
+                      {leg.waitMinutes != null ? ' · ' + t('journey.wait') + ' ' + Math.round(leg.waitMinutes) + ' ' + t('eta.min') : ''}
+                    </>}
               </Text>
             </View>
           ))}
@@ -139,11 +164,11 @@ export function JourneyOptionCard({
             <Text style={styles.stepIndex}>{option.itinerary.legs.length + 2}</Text>
             <Text style={styles.detailText}>
               {option.walkFromStationMeters > 0 ? (
-                <>{t('journey.walkToDestination', { minutes: Math.max(1, Math.round(option.walkFromStationMin)) })} ({Math.round(option.walkFromStationMeters)} m)</>
+                <>{t('journey.walkToDestination', { minutes: Math.max(1, Math.round(option.walkFromStationMin)) })} ({Math.round(option.walkFromStationMeters)} m){walkNotes(option.egress)}</>
               ) : t('journey.arriveHere')}
             </Text>
           </View>
-          {option.boardStopId && option.boardRoute ? (
+          {!scheduled && option.boardStopId && option.boardRoute ? (
             <Pressable onPress={onOpenEta} style={styles.etaButton}>
               <Text style={styles.etaButtonText}>{t('journey.viewLiveEta')}</Text>
             </Pressable>
@@ -157,9 +182,9 @@ export function JourneyOptionCard({
             {expanded ? t('journey.hideDetails') : t('journey.showDetails')}
           </Text>
         </Pressable>
-        <Pressable onPress={onStart} style={styles.primaryButton}>
+        {!scheduled && <Pressable onPress={onStart} style={styles.primaryButton}>
           <Text style={styles.primaryButtonText}>{t('navigation.start')}</Text>
-        </Pressable>
+        </Pressable>}
       </View>
     </View>
   );

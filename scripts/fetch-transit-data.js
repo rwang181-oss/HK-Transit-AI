@@ -162,11 +162,13 @@ function gmbServiceWindows(headways) {
     const start = minutes(row.start_time);
     let end = row.end_time ? minutes(row.end_time) : start;
     if (end < start) end += 1440;
+    // Keep changes in service frequency even when the operating hours touch.
+    const headway = row.frequency > 0 ? (row.frequency + (row.frequency_upper || row.frequency)) / 2 : undefined;
     const last = windows[windows.length - 1];
-    if (last && last[0] === mask && last[1] <= start && start <= last[2] + 1) {
+    if (last && last[3] === headway && last[0] === mask && last[1] <= start && start <= last[2] + 1) {
       last[2] = Math.max(last[2], end);
     } else {
-      windows.push([mask, start, end]);
+      windows.push(headway ? [mask, start, end, headway] : [mask, start, end]);
     }
   }
   return windows;

@@ -88,11 +88,17 @@ npm run build:journey-index
 npm run verify:journey-index
 ```
 
-The importer writes `mtr_positions.json`, `places.json` and `bus_times.json` in `src/data/`. MTR locations are matched by station name. For green minibuses the importer requires matching TD route IDs and the full ordered stop ID list, including repeat visits. Citybus and KMB trips must agree on operator and route code, have both termini within 160 metres and match at least 82% of the longer ordered stop list. The build compares the operator stop ID sequence with the one saved at import. A changed sequence falls back to distance-based estimates.
+The importer writes `mtr_positions.json`, `mtr_exits.json`, `places.json` and `bus_times.json` in `src/data/`. MTR locations are matched by station name. For green minibuses the importer requires matching TD route IDs and the full ordered stop ID list, including repeat visits. Citybus and KMB trips must agree on operator and route code, have both termini within 160 metres and match at least 82% of the longer ordered stop list. The build compares the operator stop ID sequence with the one saved at import. A changed sequence falls back to distance-based estimates.
 
 The planner scales estimated segments to each matched trip's median end-to-end time. Weekly service windows use Hong Kong time and combine departures up to one hour apart. They exclude many out-of-hours trips but cannot account for individual cancellations, public holiday exceptions or temporary diversions.
 
 The website loads `stations.json` on search and reuses it with `services.json` for route lookup and planning. Publish the entire generated directory together so both files have the same generation timestamp.
+
+### Rail hours and walking connections
+
+An optional third argument to `scripts/import-public-data.py` is a folder of [MTR service hours pages](https://www.mtr.com.hk/en/customer/services/service_hours_search.php?query_type=search&station=11) saved as `<station ID>.html` for each distinct station in `mtr_stations.json`. Use the shared Tung Chung Line station IDs for Hong Kong, Kowloon and Tsing Yi. Omit the argument to retain the existing `mtr_hours.json`. The importer checks the station IDs. The index uses departures to downstream termini, with after-midnight times carried into the next day. Adjacent times use the median difference between last trains for a common destination where available.
+
+GMB time windows include a fourth value when a headway is published. The planner estimates half that interval when there is no reachable live departure. Rail entrances come from numbered MTA entries in iGeoCom. A street walk is routed to an entrance before adding an estimated station walk. The entrance is a routing suggestion, not an accessibility guarantee.
 
 ## Update cadence
 

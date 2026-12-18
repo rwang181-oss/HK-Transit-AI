@@ -2,6 +2,8 @@ import type { Graph, Edge } from '@/src/journey/graph/graphBuilder';
 import { getRouteServiceKey } from '../providers/types';
 
 export interface ItineraryLeg {
+  walk?: import('../index/types').JourneyWalk;
+  waitMinutes?: number;
   provider: string;
   route: string;
   bound: 'O' | 'I';

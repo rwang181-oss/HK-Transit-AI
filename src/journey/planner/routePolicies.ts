@@ -10,21 +10,18 @@ export interface PolicyOption {
   };
 }
 
-function compareRecommended(a: PolicyOption, b: PolicyOption): number {
-  if (a.itinerary.isDirect !== b.itinerary.isDirect) {
-    const direct = a.itinerary.isDirect ? a : b;
-    const transfer = a.itinerary.isDirect ? b : a;
-    const directWins = direct.totalMinutes <= transfer.totalMinutes + 15;
-    if (directWins) return a.itinerary.isDirect ? -1 : 1;
-    return a.itinerary.isDirect ? 1 : -1;
-  }
+// The direct-service preference tapers off when reaching it involves a long walk.
+// This score affects ranking only. It never changes the passenger's travel time.
+function recommendedCost(option: PolicyOption): number {
+  const changes = option.itinerary.transfers;
+  const transferPenalty = changes ? 15 + (changes - 1) * 8 : 0;
+  return option.totalMinutes + transferPenalty + Math.max(0, option.walkingMeters - 600) / 50;
+}
 
-  if (a.itinerary.transfers !== b.itinerary.transfers) {
-    return a.itinerary.transfers - b.itinerary.transfers;
-  }
-  if (a.totalMinutes !== b.totalMinutes) return a.totalMinutes - b.totalMinutes;
-  if (a.walkingMeters !== b.walkingMeters) return a.walkingMeters - b.walkingMeters;
-  return a.waitMin - b.waitMin;
+function compareRecommended(a: PolicyOption, b: PolicyOption): number {
+  return recommendedCost(a) - recommendedCost(b) ||
+    a.itinerary.transfers - b.itinerary.transfers ||
+    a.walkingMeters - b.walkingMeters || a.waitMin - b.waitMin;
 }
 
 export function applyJourneyPolicy<T extends PolicyOption>(

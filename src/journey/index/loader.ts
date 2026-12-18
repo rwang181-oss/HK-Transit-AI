@@ -117,7 +117,7 @@ export function loadJourneyIndex(options: {
 
 type LoadOptions = NonNullable<Parameters<typeof loadJourneyIndex>[0]>;
 type StationRow = [string, string, string, string, number, number, [ProviderId, string][]];
-type ServiceRow = [string, number[], number[], IndexedRoute['names'] | null, IndexedRoute['stopOverrides'] | null, IndexedRoute['windows'] | null];
+type ServiceRow = [string, number[], number[], IndexedRoute['names'] | null, IndexedRoute['stopOverrides'] | null, IndexedRoute['windows'] | null, IndexedRoute['railHours']?];
 
 interface LocalStations {
   meta: JourneyIndexMeta;
@@ -193,7 +193,7 @@ export function loadTransitNetwork(options: LoadOptions = {}): Promise<JourneyIn
     }
     const routes: JourneyIndexBundle['routes'] = {};
     const routeNeighbors: JourneyIndexBundle['routeNeighbors'] = {};
-    for (const [routeKey, offsets, cumulativeMinutes, names, stopOverrides, windows] of data.services) {
+    for (const [routeKey, offsets, cumulativeMinutes, names, stopOverrides, windows, railHours] of data.services) {
       if (offsets.length < 2 || offsets.length !== cumulativeMinutes.length) throw new Error('Journey index unavailable');
       const ids = offsets.map((offset, seq) => {
         const hub = hubs[offset];
@@ -202,7 +202,7 @@ export function loadTransitNetwork(options: LoadOptions = {}): Promise<JourneyIn
       });
       routes[routeKey] = {
         ...parseRouteServiceKey(routeKey), routeKey, hubs: ids, cumulativeMinutes,
-        ...(names && { names }), ...(stopOverrides && { stopOverrides }), ...(windows && { windows }),
+        ...(names && { names }), ...(stopOverrides && { stopOverrides }), ...(windows && { windows }), ...(railHours && { railHours }),
       };
     }
     for (const route of Object.values(routes)) {

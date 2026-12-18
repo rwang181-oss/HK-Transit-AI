@@ -7,13 +7,14 @@ import {
   useWindowDimensions,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import type { JourneyPolicy } from '@/src/journey/model/types';
 import { applyJourneyPolicy } from '@/src/journey/planner/routePolicies';
-import { createProgressiveJourneySession } from '@/src/journey/index/progressivePlanner';
+import { createProgressiveJourneySession, nextHongKongDeparture } from '@/src/journey/index/progressivePlanner';
 import { hasMeaningfullyBetterResults } from '@/src/journey/index/betterResults';
 import type { IndexedJourneyOption, JourneyPoint } from '@/src/journey/index/types';
 import { useNavigationStore } from '@/src/stores/navigationStore';
@@ -35,8 +36,8 @@ function safeDecode(value: string | undefined): string {
 
 const POLICY_HINTS: Record<JourneyPolicy, { en: string; zh: string }> = {
   recommended: {
-    en: 'Fewer transfers come first; a direct route stays ahead unless it is over 15 minutes slower.',
-    zh: '先比較換乘次數；直達路線除非慢超過 15 分鐘，否則優先顯示。',
+    en: 'Balances travel time, walking distance and transfers. Long walks lower the ranking.',
+    zh: '綜合車程、步行距離及換乘次數。步行過遠的直達路線會排後。',
   },
   direct: {
     en: 'All direct services are placed before routes requiring a transfer.',
@@ -86,11 +87,26 @@ export default function JourneyResultScreen() {
   }), [params.toLat, params.toLng, params.toName]);
 
   const [displayedOptions, setDisplayedOptions] = useState<IndexedJourneyOption[]>([]);
-  const [pendingImprovedOptions, setPendingImprovedOptions] = useState<IndexedJourneyOption[] | null>(null);
+  const [initialOptions, setInitialOptions] = useState<IndexedJourneyOption[] | null>(null);
   const [policy, setPolicy] = useState<JourneyPolicy>('recommended');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
+  const [departureMs, setDepartureMs] = useState<number>();
+  const [editingTime, setEditingTime] = useState(false);
+  const [clock, setClock] = useState('');
+  const [invalidTime, setInvalidTime] = useState(false);
+  const startTime = departureMs == null ? language === 'en' ? 'Leave now' : '現在出發'
+    : new Intl.DateTimeFormat(language === 'en' ? 'en-HK' : 'zh-HK', {
+        month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false, timeZone:'Asia/Hong_Kong',
+      }).format(new Date(departureMs));
+  const applyDeparture = () => {
+    const time = nextHongKongDeparture(clock);
+    if (time == null) return setInvalidTime(true);
+    setDepartureMs(time);
+    setEditingTime(false);
+  };
+  const [minibusOnly, setMinibusOnly] = useState(false);
   const [refining, setRefining] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [planAttempt, setPlanAttempt] = useState(0);
@@ -106,16 +122,18 @@ export default function JourneyResultScreen() {
   useEffect(() => {
     const generation = ++generationRef.current;
     setInitialLoading(true);
+    setMinibusOnly(false);
     setRefining(false);
     setPlanError(null);
     setDisplayedOptions([]);
-    setPendingImprovedOptions(null);
+    setInitialOptions(null);
     setSelectedId(null);
     setExpandedId(null);
     setShowRouteMap(false);
     setPolicy('recommended');
 
     const session = createProgressiveJourneySession(fromPoint, toPoint, 'recommended', {
+      departureMs,
       isActive: () => generation === generationRef.current,
       onUpdate: updated => {
         if (generation !== generationRef.current) return;
@@ -146,8 +164,10 @@ export default function JourneyResultScreen() {
       try {
         const refined = await session.refined;
         if (generation !== generationRef.current) return;
-        if (refined.length && !initial.length) setDisplayedOptions(refined);
-        else if (refined.length) setPendingImprovedOptions(refined);
+        // Surface every routed alternative, even when the top ETA changed by
+        // less than five minutes. Preserve the user's expanded service by ID.
+        setDisplayedOptions(refined);
+        if (initial.length && refined.length) setInitialOptions(initial);
       } catch {
         // Background refinement never removes already displayed Stage-1 routes.
       } finally {
@@ -158,20 +178,24 @@ export default function JourneyResultScreen() {
     return () => {
       if (generation === generationRef.current) generationRef.current += 1;
     };
-  }, [fromPoint.lat, fromPoint.lng, fromPoint.name, toPoint.lat, toPoint.lng, toPoint.name, planAttempt]);
+  }, [fromPoint.lat, fromPoint.lng, fromPoint.name, toPoint.lat, toPoint.lng, toPoint.name, planAttempt, departureMs]);
 
-  const ranked = useMemo(
+  const allRanked = useMemo(
     () => applyJourneyPolicy([...displayedOptions], policy),
     [displayedOptions, policy]
   );
+  const withMinibus = useMemo(() => allRanked.filter(option =>
+    option.itinerary.legs.some(leg => leg.kind === 'ride' && leg.provider === 'GMB')), [allRanked]);
+  const filterActive = minibusOnly && withMinibus.length > 0;
+  const ranked = filterActive ? withMinibus : allRanked;
   const selected = ranked.find((option) => option.id === selectedId) || ranked[0] || null;
-  const hasDirect = displayedOptions.some((option) => option.itinerary.isDirect);
+  const hasDirect = ranked.some((option) => option.itinerary.isDirect);
   const betterResultsAvailable = useMemo(
     () => Boolean(
-      pendingImprovedOptions &&
-      hasMeaningfullyBetterResults(displayedOptions, pendingImprovedOptions, policy)
+      initialOptions && !filterActive &&
+      hasMeaningfullyBetterResults(initialOptions, displayedOptions, policy) && selectedId !== ranked[0]?.id
     ),
-    [displayedOptions, pendingImprovedOptions, policy]
+    [displayedOptions, initialOptions, policy, ranked, selectedId, filterActive]
   );
 
   const hubLabels = useMemo(() => {
@@ -184,7 +208,7 @@ export default function JourneyResultScreen() {
     };
     for (const option of [
       ...displayedOptions,
-      ...(pendingImprovedOptions || []),
+      ...(initialOptions || []),
     ]) {
       addHub(option.boardHub);
       addHub(option.alightHub);
@@ -194,7 +218,7 @@ export default function JourneyResultScreen() {
       }
     }
     return labels;
-  }, [displayedOptions, pendingImprovedOptions]);
+  }, [displayedOptions, initialOptions]);
 
   const hubName = (hubId: string): string => {
     const value = hubLabels.get(hubId);
@@ -237,6 +261,7 @@ export default function JourneyResultScreen() {
 
   const changePolicy = (next: JourneyPolicy) => {
     setPolicy(next);
+    setMinibusOnly(false);
     const nextRanked = applyJourneyPolicy([...displayedOptions], next);
     setSelectedId(nextRanked[0]?.id || null);
     setExpandedId(nextRanked[0]?.id || null);
@@ -244,10 +269,9 @@ export default function JourneyResultScreen() {
   };
 
   const applyBetterResults = () => {
-    if (!pendingImprovedOptions) return;
-    const nextRanked = applyJourneyPolicy([...pendingImprovedOptions], policy);
-    setDisplayedOptions(pendingImprovedOptions);
-    setPendingImprovedOptions(null);
+    if (!initialOptions) return;
+    const nextRanked = applyJourneyPolicy([...displayedOptions], policy);
+    setInitialOptions(null);
     setSelectedId(nextRanked[0]?.id || null);
     setExpandedId(nextRanked[0]?.id || null);
     setShowRouteMap(false);
@@ -332,13 +356,60 @@ export default function JourneyResultScreen() {
       ) : (
         <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
           <View style={styles.page}>
+            {!navigationActive && (
+              <View style={styles.departure}>
+                {editingTime ? (
+                  <>
+                    <Text style={styles.timeLabel}>{language === 'en' ? 'HK time' : '香港時間'}</Text>
+                    <TextInput accessibilityLabel={language === 'en' ? 'Departure time' : '出發時間'}
+                      style={styles.timeInput} placeholder="HH:mm" value={clock} maxLength={5}
+                      onChangeText={value=>{setClock(value);setInvalidTime(false);}}
+                      returnKeyType="done" autoFocus onSubmitEditing={applyDeparture} />
+                    <Pressable style={styles.timeButton} onPress={applyDeparture}>
+                      <Text style={styles.timeAction}>{language === 'en' ? 'Apply' : '套用'}</Text>
+                    </Pressable>
+                    <Pressable style={styles.timeButton} onPress={()=>setEditingTime(false)}>
+                      <Text style={styles.timeLabel}>{language === 'en' ? 'Cancel' : '取消'}</Text>
+                    </Pressable>
+                    {invalidTime && <Text style={styles.timeError}>{language === 'en' ? 'Use 24-hour time, e.g. 10:30' : '請輸入 24 小時制時間，例如 10:30'}</Text>}
+                  </>
+                ) : (
+                  <>
+                    <Pressable accessibilityRole="button" style={styles.timeButton}
+                      onPress={()=>{setInvalidTime(false);setEditingTime(true);}}>
+                      <Text style={styles.timeAction}>{startTime} ▾</Text>
+                    </Pressable>
+                    {departureMs != null ? <>
+                      <Text style={styles.timeLabel}>{language === 'en' ? 'Timetable estimate' : '按班次估算'}</Text>
+                      <Pressable style={styles.timeButton} onPress={()=>setDepartureMs(undefined)}>
+                        <Text style={styles.timeAction}>{language === 'en' ? 'Leave now' : '現在出發'}</Text>
+                      </Pressable>
+                    </> : <Text style={styles.timeLabel}>{language === 'en' ? 'Hong Kong time' : '香港時間'}</Text>}
+                  </>
+                )}
+              </View>
+            )}
             <View style={styles.countRow}>
               <Text style={styles.countTitle}>{t('journey.optionsFound', { count: ranked.length })}</Text>
               <View style={styles.countMetaRow}>
                 {refining ? <ActivityIndicator size="small" color={COLORS.jade} /> : null}
-                <Text style={styles.countMeta}>
-                  {refining ? t('journey.refiningRoutes') : t('journey.selectRouteHint')}
-                </Text>
+                {withMinibus.length > 0 && withMinibus.length < allRanked.length ? (
+                  <Pressable accessibilityRole="button" accessibilityState={{ selected: filterActive }}
+                    style={styles.minibusFilter} onPress={() => {
+                      setMinibusOnly(!filterActive);
+                      selectOption(filterActive ? allRanked[0] : withMinibus[0]);
+                      setShowRouteMap(false);
+                    }}>
+                    <Text style={styles.minibusFilterText}>
+                      {filterActive ? language === 'en' ? 'Show all' : '顯示全部'
+                        : (language === 'en' ? 'With minibus' : '含小巴') + ' (' + withMinibus.length + ')'}
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Text style={styles.countMeta}>
+                    {refining ? t('journey.refiningRoutes') : t('journey.selectRouteHint')}
+                  </Text>
+                )}
               </View>
             </View>
 
@@ -373,6 +444,7 @@ export default function JourneyResultScreen() {
                 <JourneyOptionCard
                   key={option.id}
                   option={option}
+                  scheduled={departureMs != null}
                   rank={index}
                   policy={policy}
                   selected={selected?.id === option.id}
@@ -430,6 +502,14 @@ const styles = StyleSheet.create({
   content: { paddingBottom: 28 },
   page: { width: '100%', maxWidth: 680, alignSelf: 'center' },
   countRow: { paddingHorizontal: 14, paddingTop: 14, paddingBottom: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  departure: { marginHorizontal: 14, marginTop: 5, flexDirection: 'row', alignItems:'center', flexWrap:'wrap', gap: 8 },
+  timeButton: { minHeight: 36, justifyContent:'center', paddingHorizontal: 6 },
+  timeAction: { fontSize: 13, fontWeight:'700', color:COLORS.jade },
+  timeLabel: { fontSize: 12, color:COLORS.textSecondary },
+  timeInput: { fontSize: 14, width: 86, paddingHorizontal: 11, minHeight: 36, color:COLORS.textPrimary, borderRadius:10, borderWidth:1, borderColor:COLORS.border, backgroundColor:COLORS.bgCard },
+  timeError: { width:'100%', fontSize:12, color:COLORS.hkRed },
+  minibusFilter: { borderRadius: 11, paddingVertical: 9, paddingHorizontal: 13, backgroundColor: '#E7F6F3', borderWidth: 1, borderColor: '#B7E3DA' },
+  minibusFilterText: { color: COLORS.jade, fontWeight: '700', fontSize: 12 },
   countTitle: { color: COLORS.textPrimary, fontSize: 15, fontWeight: '800' },
   countMetaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flex: 1 },
   countMeta: { color: COLORS.textTertiary, fontSize: 10, textAlign: 'right', flexShrink: 1 },
