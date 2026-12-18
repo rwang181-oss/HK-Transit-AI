@@ -3,11 +3,13 @@
 ## Routing
 
 - Walking uses local sections of the Lands Department 3D pedestrian network where available. Temporary closures, queues and the path between a building pin and its nearest mapped path may differ on site. A remote walking service and then a labelled distance estimate cover unavailable paths.
+- For pins inside a mapped building the planner can compare up to three public door candidates. Opening hours, temporary restrictions, floors and the indoor walk are uncertain. A gap over 45 metres without a usable entrance remains labelled separately. Where station entrances have multiple nearly equidistant landings, the planner checks the alternative paths without joining their pavement levels.
 - A selected MTR station as a street destination ends at an entrance. Boarding a train adds a station allowance. Indoor routes and transfers remain estimates.
 - Map polylines connect journey waypoints and are not turn-by-turn paths.
 - Bus and minibus stops within 230 metres of a rail entrance are considered for a walking transfer. Pedestrian routing checks the street leg. Indoor travel uses entrance and station positions plus a time allowance. Elevators, gates and queues may change the actual time.
 - Daily and weekly service patterns omit temporary diversions, holiday exceptions and cancellations. Unmatched services use a distance and dwell-time model. The arrival range allows for uncertain waiting, riding and walking times and is not a statistical confidence interval.
-- Roadside interchanges use nearby poles and a walking distance limit. Candidates are ranked and capped to bound work. Searching for a number or an ordered combination with `+` reruns the search before ranking. Unscheduled red minibuses are outside the green minibus feed.
+- Bus interval samples from HK Bus ETA can be incomplete or affected by prediction errors and shared stops. They adjust ride time only. Frequency-only schedules still use expected waiting rather than an exact departure. The arrival range can therefore differ from a planner offering a specific later departure.
+- Roadside interchanges use nearby poles and a walking distance limit. A transfer involving a minibus may approach a terminus up to 330 metres away in a straight line. Beyond 220 metres it must also pass the mapped walking check, with a 450 metre walking limit. Candidates are ranked and capped to bound work. Searching for a number or an ordered combination with `+` reruns the search before ranking. Unscheduled red minibuses are outside the green minibus feed.
 - Light Rail and the Peak Tram are timetable estimates. Light Rail opening hours and the time between stops are approximate. Check operating notices for special departures and intermediate Peak Tram stops.
 
 ## Comfort model

@@ -98,7 +98,7 @@ interface Snap {
   fraction: number;
   gap: number;
 }
-function snap(graphs: Graph[], p: Point, allowed: (e: Link) => boolean): Snap | undefined {
+function snap(graphs: Graph[], p: Point, allowed: (e: Link) => boolean, nearby?: Snap[]): Snap | undefined {
   let best: Snap | undefined;
   const cx = Math.floor(p.x / 100),
     cy = Math.floor(p.y / 100);
@@ -116,6 +116,7 @@ function snap(graphs: Graph[], p: Point, allowed: (e: Link) => boolean): Snap | 
           );
           const point = { x: a.x + dx * t, y: a.y + dy * t },
             gap = distance(p, point);
+          if (nearby && gap <= 12) nearby.push({ point, link, fraction: t, gap });
           if (gap <= 85 && (!best || gap < best.gap)) best = { point, link, fraction: t, gap };
         }
   return best;
@@ -151,26 +152,64 @@ function pop(heap: Step[]) {
 
 export function findFootpath(
   graphs: Graph[],
-  from: Coordinate,
-  to: Coordinate,
+  from: Coordinate & { stationEntrance?: boolean },
+  to: Coordinate & { stationEntrance?: boolean },
   atMs: number,
 ): WalkingRoute | null {
   const date = new Date(atMs + 8 * 3600000);
   const day = (date.getUTCDay() + 6) % 7,
     clock = date.getUTCHours() * 60 + date.getUTCMinutes();
   const allowed = (link: Link) => open(link.hours, day, clock);
-  const s = snap(graphs, xy(from), allowed),
-    t = snap(graphs, xy(to), allowed);
+  const startOptions: Snap[] = [],
+    endOptions: Snap[] = [];
+  const s = snap(graphs, xy(from), allowed, from.stationEntrance ? startOptions : undefined),
+    t = snap(graphs, xy(to), allowed, to.stationEntrance ? endOptions : undefined);
   if (!s || !t) return null;
+  const route = (a: Snap, b: Snap) => between(graphs, from, to, allowed, a, b);
+  let walk = route(s, t);
+  if (walk && walk.meters <= distance(xy(from), xy(to)) * 1.7 + 50) return walk;
+  // A station entrance pin can be equidistant from several landings.
+  // Compare only within coordinate rounding tolerance. Never splice the
+  // graphs across levels or move a roadside pole onto the opposite pavement.
+  for (const [options, nearest] of [
+    [startOptions, s],
+    [endOptions, t],
+  ] as const) {
+    const chosen = [nearest.point];
+    for (const option of options.sort((a, b) => a.gap - b.gap)) {
+      if (option.gap > nearest.gap + 1.5 || chosen.length >= 4) break;
+      if (chosen.some((p) => distance(p, option.point) < 2)) continue;
+      chosen.push(option.point);
+      const path = nearest === s ? route(option, t) : route(s, option);
+      if (path && (!walk || path.minutes < walk.minutes)) walk = path;
+    }
+  }
+  return walk;
+}
+
+function between(
+  graphs: Graph[],
+  from: Coordinate,
+  to: Coordinate,
+  allowed: (e: Link) => boolean,
+  s: Snap,
+  t: Snap,
+): WalkingRoute | null {
   const result = (metres: number, seconds: number, step?: Step): WalkingRoute => {
     const path: Coordinate[] = [];
     for (let ptr = step; ptr; ptr = ptr.prev) path.push(geo(ptr.at));
+    // Preserve the verified street leg even if the pin is well inside
+    // a block. A long connection to the street is not a mapped footway.
+    const startGapMeters = s.gap > 45 ? Math.ceil(s.gap) : 0;
+    const endGapMeters = t.gap > 45 ? Math.ceil(t.gap) : 0;
     const gap = s.gap + t.gap;
     return {
       meters: Math.round(metres + gap),
       minutes: (seconds + gap / 1.2) / 60,
       geometry: [from, geo(s.point), ...path.reverse(), geo(t.point), to],
-      source: Math.max(s.gap, t.gap) > 45 ? 'estimated' : 'routed',
+      source: startGapMeters || endGapMeters ? 'estimated' : 'routed',
+      ...(startGapMeters && { startGapMeters }),
+      ...(endGapMeters && { endGapMeters }),
     };
   };
   const delta = t.fraction - s.fraction;
@@ -273,10 +312,99 @@ export async function localFootpath(a: Coordinate, b: Coordinate, atMs: number) 
     )
       requests.push(tile(i + '_' + j));
   const tiles = await Promise.all(requests.map((request) => request.catch(() => null)));
-  return findFootpath(
-    tiles.filter((t): t is Graph => !!t),
-    a,
-    b,
-    atMs,
-  );
+  const graphs = tiles.filter((t): t is Graph => !!t);
+  const walk = findFootpath(graphs, a, b, atMs);
+  if (!graphs.length || walk?.source === 'routed') return walk;
+
+  // For a building pin, compare real outdoor walks to doors of the
+  // containing building. Never use a nearby door on a different property.
+  const buildings = await loadEntrances();
+  if (!buildings.length) return walk;
+  const starts = !walk || walk.startGapMeters ? entrancesFor(buildings, p, q) : [];
+  const ends = !walk || walk.endGapMeters ? entrancesFor(buildings, q, p) : [];
+  if (!starts.length && !ends.length) return walk;
+  let best: WalkingRoute | undefined;
+  for (const start of starts.length ? starts : [p]) {
+    for (const end of ends.length ? ends : [q]) {
+      const street = findFootpath(graphs, geo(start), geo(end), atMs);
+      if (!street || street.source !== 'routed') continue;
+      // Avoid substituting an entire indoor estimate for a street journey.
+      const inside = distance(p, start) + distance(q, end);
+      if (inside > distance(p, q) * 0.9 || !street.meters) continue;
+      const buildingMeters = Math.ceil(inside * 1.2);
+      const minutes = street.minutes + buildingMeters / 65;
+      if ((best && minutes >= best.minutes) || (walk && minutes > walk.minutes * 1.6 + 2)) continue;
+      best = {
+        ...street,
+        buildingMeters,
+        minutes,
+        meters: street.meters + buildingMeters,
+        geometry: [...(start === p ? [] : [a]), ...street.geometry, ...(end === q ? [] : [b])],
+      };
+    }
+  }
+  return best || walk;
+}
+
+// © OpenStreetMap contributors, ODbL. Loaded once on demand for long gaps.
+type Building = [[number, number, number, number], [number, number][], number[][], number];
+let entrances: Promise<Building[]> | undefined;
+function loadEntrances() {
+  if (entrances) return entrances;
+  entrances = (async (): Promise<Building[]> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2200);
+    try {
+      const response = await fetch('/HK-Transit-AI/data/entrances.bin?v=20261217', {
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) throw Error('Entrance data unavailable');
+      const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
+      const data = await new Response(stream).json();
+      if (!Array.isArray(data?.buildings)) throw Error('Invalid entrance data');
+      return data.buildings;
+    } finally {
+      clearTimeout(timer);
+    }
+  })().catch(() => {
+    entrances = undefined;
+    return [];
+  });
+  return entrances;
+}
+
+function contains(ring: number[], p: Point) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    if (
+      ring[i + 1] > p.y !== ring[j + 1] > p.y &&
+      p.x < ring[i] + ((ring[j] - ring[i]) * (p.y - ring[i + 1])) / (ring[j + 1] - ring[i + 1])
+    ) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function entrancesFor(buildings: Building[], pin: Point, other: Point) {
+  const area = ([[left, bottom, right, top]]: Building) => (right - left) * (top - bottom);
+  // Prefer the specific building over an enclosing campus, and exclude courtyards.
+  const match = buildings
+    .filter(
+      ([[left, bottom, right, top], , [outline, ...holes]]) =>
+        pin.x >= left &&
+        pin.x <= right &&
+        pin.y >= bottom &&
+        pin.y <= top &&
+        contains(outline, pin) &&
+        !holes.some((ring) => contains(ring, pin)),
+    )
+    .sort((a, b) => a[3] - b[3] || area(a) - area(b))[0];
+  if (!match) return [];
+  const cost = (v: Point) => distance(v, pin) * 1.2 + distance(v, other);
+  return match[1]
+    .map(([x, y]) => ({ x, y }))
+    .filter((v) => distance(v, pin) <= 150)
+    .sort((a, b) => cost(a) - cost(b))
+    .slice(0, 3);
 }

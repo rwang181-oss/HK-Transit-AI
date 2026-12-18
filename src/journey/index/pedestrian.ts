@@ -12,13 +12,19 @@ const asPoint = (p: Point): JourneyPoint => ({
   lat: p.lat,
   lng: p.lng,
   name: 'name_en' in p ? p.name_en : p.name,
+  ...('stationEntrance' in p && p.stationEntrance && { stationEntrance: true }),
 });
 
 function portals(station: Point) {
   const code = stationCode(station);
   if (!code) return [];
   const rows = (exits as Record<string, (number | string)[][]>)[code] || [];
-  return rows.map(([name, lat, lng]) => ({ name: String(name), lat: Number(lat), lng: Number(lng) }));
+  return rows.map(([name, lat, lng]) => ({
+    name: String(name),
+    lat: Number(lat),
+    lng: Number(lng),
+    stationEntrance: true,
+  }));
 }
 
 // Generate only rail-road links. Include single-service stops and termini, which
@@ -35,7 +41,7 @@ export function stationLinks(index: JourneyIndexBundle): Map<string, IndexedHub[
   };
   for (const rail of index.hubs) {
     if (!stationCode(rail)) continue;
-    const gates = portals(rail);
+    const gates: JourneyPoint[] = portals(rail);
     if (!gates.length) gates.push(asPoint(rail));
     const nearby = new Map<IndexedHub, number>();
     const cells = new Set<string>();

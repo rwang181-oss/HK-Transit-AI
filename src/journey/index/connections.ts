@@ -60,7 +60,7 @@ function approaches(index: JourneyIndexBundle, nearby: End[], reverse: boolean, 
 
 // The small grid exists only for this query. Test actual distances between
 // poles first, then verify the pedestrian path on the shortlisted itineraries.
-const grid = (h: IndexedHub) => [Math.floor(h.lng * 400), Math.floor(h.lat * 400)];
+const grid = (h: IndexedHub) => [Math.floor(h.lng * 300), Math.floor(h.lat * 300)];
 const key = (x: number, y: number) => x * 100000 + y;
 export function connectingJourneys(
   index: JourneyIndexBundle,
@@ -82,7 +82,7 @@ export function connectingJourneys(
     list.push(h);
     gridStops.set(cell, list);
   }
-  const pairs = new Map<string, { cost: number; legs: Leg[] }>();
+  const pairs = new Map<string, { cost: number; legs: Leg[]; close: boolean }>();
   function propose(a: Leg, b: Leg, gap: number, middle?: Leg) {
     if (via?.length && !matchesLines(middle ? [a.route, middle.route, b.route] : [a.route, b.route], via))
       return;
@@ -98,12 +98,23 @@ export function connectingJourneys(
       a.route.hubs[a.end] === b.route.hubs[b.end]
     )
       return;
-    const cost = a.minutes + b.minutes + (gap * 1.35) / 70 + (a.walk + b.walk) * 1.4 + (middle?.minutes ?? 0);
+    // An easy pole-to-pole interchange can be better than boarding for
+    // only the last stop after walking around the junction. Keep a second
+    // candidate per line pair until real service windows have been checked.
+    const close =
+      !middle &&
+      gap <= 65 &&
+      a.end - a.start >= 2 &&
+      b.end - b.start >= 2 &&
+      ((a.route.provider === 'GMB' && (b.route.provider === 'KMB' || b.route.provider === 'CTB')) ||
+        (b.route.provider === 'GMB' && (a.route.provider === 'KMB' || a.route.provider === 'CTB')));
+    const cost = a.minutes + b.minutes + (gap * 1.35) / 50 + (a.walk + b.walk) * 1.6 + (middle?.minutes ?? 0);
     const id = [a.route.routeKey, middle?.route.routeKey, b.route.routeKey].join('>');
-    if ((pairs.get(id)?.cost ?? Infinity) <= cost) return;
+    const key = close ? id + ':near' : id;
+    if ((pairs.get(key)?.cost ?? Infinity) <= cost) return;
     const boarding = now + (a.walk + a.minutes + gap / 60 + (middle ? middle.minutes + 8 : 4)) * 60_000;
     if (!runsNear(b.route, b.start, boarding, b.end)) return;
-    pairs.set(id, { cost, legs: middle ? [a, middle, b] : [a, b] });
+    pairs.set(key, { cost, close, legs: middle ? [a, middle, b] : [a, b] });
   }
   for (const [arrival, first] of starts) {
     const [x, y] = grid(arrival);
@@ -111,10 +122,14 @@ export function connectingJourneys(
       for (let j = y - 1; j <= y + 1; j++) {
         for (const board of gridStops.get(key(i, j)) || []) {
           const gap = distance(arrival, board);
-          if (gap > 220) continue;
+          if (gap > 330) continue;
           for (const a of first)
             for (const b of ends.get(board)!) {
               if (a.route.provider === 'MTR' || b.route.provider === 'MTR') continue;
+              // Allow a longer approach to a terminal, subject to a
+              // second check against the actual pedestrian network.
+              if (gap > 220 && (b.start !== 0 || (a.route.provider !== 'GMB' && b.route.provider !== 'GMB')))
+                continue;
               propose(a, b, gap);
             }
         }
@@ -137,6 +152,17 @@ export function connectingJourneys(
   }
   const enter = atStations(starts),
     leave = atStations(ends);
+  // Single-rail transfers can be lost to the forward search expansion
+  // limit around dense stations. Join verified approaches from both ends.
+  for (const [station, feeders] of enter) {
+    for (const a of feeders)
+      for (const b of leave.get(station) || []) {
+        const first = a.leg.route.provider,
+          last = b.leg.route.provider;
+        if ((first === 'GMB' && last === 'MTR') || (first === 'MTR' && last === 'GMB'))
+          propose(a.leg, b.leg, a.gap + b.gap);
+      }
+  }
   for (const [station, feeders] of enter)
     for (const { routeKey, seq } of station.services) {
       const train = index.routes[routeKey];
@@ -158,8 +184,8 @@ export function connectingJourneys(
   const counts = new Map<string, number>();
   const output: IndexedJourneyOption[] = [];
   for (const pair of [...pairs.values()].sort((a, b) => a.cost - b.cost)) {
-    const kind = pair.legs.map((l) => l.route.provider).join('/');
-    if ((counts.get(kind) || 0) >= (via?.length ? 32 : 16)) continue;
+    const kind = pair.legs.map((l) => l.route.provider).join('/') + (pair.close ? ':near' : '');
+    if ((counts.get(kind) || 0) >= (via?.length || kind.includes('GMB') ? 32 : 16)) continue;
     const legs: IndexedJourneyLeg[] = pair.legs.map(({ route, start, end, minutes }) =>
       rideLeg(
         route,

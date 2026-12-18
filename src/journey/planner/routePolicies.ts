@@ -7,6 +7,7 @@ export interface PolicyOption {
   itinerary: {
     transfers: number;
     isDirect: boolean;
+    legs?: { kind: string; provider: string; walk?: { meters: number; insideMinutes?: number } }[];
   };
 }
 
@@ -14,7 +15,13 @@ export interface PolicyOption {
 // This score affects ranking only. It never changes the passenger's travel time.
 function recommendedCost(option: PolicyOption): number {
   const changes = option.itinerary.transfers;
-  const transferPenalty = changes ? 15 + (changes - 1) * 8 : 0;
+  // A platform change with frequent trains is less risky than leaving
+  // the station and finding another roadside stop. The physical walk and
+  // both waits are already included in totalMinutes.
+  const inside = changes === 1 && option.itinerary.legs?.some(l =>
+    l.kind === 'transfer' && l.walk?.insideMinutes && !l.walk.meters
+  ) && option.itinerary.legs.every(l => l.provider === 'MTR');
+  const transferPenalty = inside ? 7 : changes ? 15 + (changes - 1) * 8 : 0;
   return option.totalMinutes + transferPenalty + Math.max(0, option.walkingMeters - 600) / 50;
 }
 

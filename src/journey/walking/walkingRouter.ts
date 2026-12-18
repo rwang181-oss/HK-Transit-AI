@@ -7,6 +7,9 @@ export interface WalkingRoute {
   minutes: number;
   geometry: Coordinate[];
   source: 'routed' | 'estimated';
+  startGapMeters?: number;
+  endGapMeters?: number;
+  buildingMeters?: number;
 }
 
 interface FetchResponse {
@@ -86,7 +89,8 @@ export function decodePolyline6(encoded: string): Coordinate[] {
 }
 
 function keyFor(from: Coordinate, to: Coordinate): string {
-  return [from.lat, from.lng, to.lat, to.lng].map((value) => value.toFixed(5)).join(':');
+  const gate = (p: Coordinate) => 'stationEntrance' in p && p.stationEntrance ? 'g' : '-';
+  return gate(from) + gate(to) + [from.lat, from.lng, to.lat, to.lng].map((value) => value.toFixed(5)).join(':');
 }
 
 function parseWalkingResponse(payload: unknown, from: Coordinate, to: Coordinate): WalkingRoute {

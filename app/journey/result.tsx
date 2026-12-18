@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Linking,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -13,6 +14,8 @@ import {
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import type { JourneyPolicy } from '@/src/journey/model/types';
+import { minibusSuggestions } from '@/src/journey/index/suggestions';
+import { formatPublicRouteCode, railLineName } from '@/src/journey/providers/routeDisplay';
 import { applyJourneyPolicy } from '@/src/journey/planner/routePolicies';
 import { createProgressiveJourneySession, nextHongKongDeparture } from '@/src/journey/index/progressivePlanner';
 import { hasMeaningfullyBetterResults } from '@/src/journey/index/betterResults';
@@ -109,6 +112,7 @@ export default function JourneyResultScreen() {
   const [routeInput, setRouteInput] = useState('');
   const [via, setVia] = useState('');
   const applyVia = () => setVia(routeInput.normalize('NFKC').trim().toUpperCase());
+  const [shortcut, setShortcut] = useState<string | null>(null);
   const [minibusOnly, setMinibusOnly] = useState(false);
   const [refining, setRefining] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
@@ -124,6 +128,7 @@ export default function JourneyResultScreen() {
 
   useEffect(() => {
     const generation = ++generationRef.current;
+    setShortcut(null);
     setInitialLoading(true);
     setMinibusOnly(false);
     setRefining(false);
@@ -193,6 +198,10 @@ export default function JourneyResultScreen() {
   const filterActive = minibusOnly && withMinibus.length > 0;
   const ranked = filterActive ? withMinibus : allRanked;
   const selected = ranked.find((option) => option.id === selectedId) || ranked[0] || null;
+  const suggestions = useMemo(() => policy === 'recommended' && !via && !refining && !filterActive
+    ? minibusSuggestions(ranked) : [], [policy, via, refining, filterActive, ranked]);
+  const showSelectedFirst = suggestions.length && selected && shortcut === selected.id;
+  const cards = showSelectedFirst ? [selected, ...ranked.filter(o => o !== selected)] : ranked;
   const hasDirect = ranked.some((option) => option.itinerary.isDirect);
   const betterResultsAvailable = useMemo(
     () => Boolean(
@@ -264,6 +273,7 @@ export default function JourneyResultScreen() {
   };
 
   const changePolicy = (next: JourneyPolicy) => {
+    setShortcut(null);
     setPolicy(next);
     setMinibusOnly(false);
     const nextRanked = applyJourneyPolicy([...displayedOptions], next);
@@ -338,7 +348,11 @@ export default function JourneyResultScreen() {
             height={Math.min(270, Math.round(height * 0.32))}
           />
           <Text style={styles.mapNote}>
-            {selected.walkingMeters > 0 && selected.walkingSource === 'routed'
+            {selected.access?.buildingMeters || selected.egress?.buildingMeters ||
+              selected.access?.startGapMeters || selected.egress?.endGapMeters
+              ? language === 'en' ? 'Dashed paths include approximate links to entrances. See the walking steps.'
+                : '虛線包括出入口附近的估算路段，請參閱步行詳情。'
+              : selected.walkingMeters > 0 && selected.walkingSource === 'routed'
               ? language === 'en' ? 'Dashed lines show walking paths. Solid lines connect stops.' : '虛線為步行路徑，實線連接沿途車站。'
               : t('journey.approximateGeometry')}
           </Text>
@@ -455,18 +469,45 @@ export default function JourneyResultScreen() {
               </Text>
             </View>
 
+            {suggestions.length > 0 ? (
+              <View style={styles.feederBox}>
+                <Text style={styles.feederTitle}>
+                  {language === 'en' ? 'Minibus connections' : '小巴接駁建議'}
+                </Text>
+                {suggestions.map(({ hub, options }) => (
+                  <View key={options[0].id} style={styles.feederRow}>
+                    <Text style={styles.feederStop}>{hubName(hub)}</Text>
+                    <View style={styles.feederButtons}>
+                      {options.map(o => {
+                        const lines = o.itinerary.legs.filter(l => l.kind === 'ride').map(l =>
+                          l.provider === 'MTR' ? railLineName(l.route, language === 'en')
+                            : formatPublicRouteCode(l.provider, l.route)).join(' → ');
+                        return (
+                          <Pressable key={o.id} accessibilityRole="button"
+                            accessibilityState={{ selected: o === selected }}
+                            style={[styles.feederButton, o === selected && styles.feederActive]}
+                            onPress={() => { setShortcut(o.id); selectOption(o); setShowRouteMap(false); }}>
+                            <Text style={styles.feederCode}>{lines} · {o.totalMinutes} {t('eta.min')}</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ))}
+              </View>
+            ) : null}
             {ranked.length === 0 && refining ? null : ranked.length === 0 ? (
               <View style={styles.emptyCard}>
                 <Text style={styles.emptyTitle}>{t('journey.noResult')}</Text>
                 <Text style={styles.emptyText}>{via ? language==='en'?'Try another departure time or clear the route filter.':'可試其他出發時間或清除指定路線。' : t('journey.noResultHelp')}</Text>
               </View>
             ) : (
-              ranked.map((option, index) => (
+              cards.map((option) => (
                 <JourneyOptionCard
                   key={option.id}
                   option={option}
                   scheduled={departureMs != null}
-                  rank={index}
+                  rank={ranked.indexOf(option)}
                   policy={policy}
                   selected={selected?.id === option.id}
                   expanded={expandedId === option.id}
@@ -483,6 +524,15 @@ export default function JourneyResultScreen() {
             )}
 
             <Text style={[styles.mapNote,{marginHorizontal:16,marginTop:12}]}>
+              <Text accessibilityRole="link" style={{ color: COLORS.jade }}
+                onPress={() => void Linking.openURL('https://www.openstreetmap.org/copyright')}>
+                {language === 'en' ? 'Entrance data © OpenStreetMap contributors (ODbL). '
+                  : '出入口資料 © OpenStreetMap 貢獻者（ODbL）。'}
+              </Text>
+              <Text accessibilityRole="link" style={{ color: COLORS.jade }}
+                onPress={() => void Linking.openURL('https://github.com/HK-Bus-ETA/hk-bus-time-between-stops')}>
+                {language === 'en' ? 'Bus intervals from HK Bus ETA. ' : '巴士站間時間參考 HK Bus ETA。'}
+              </Text>
               {language==='en'?'Pedestrian and road data © HKSAR Government and relevant organisations. Lands Department and Transport Department, CSDI Portal.':'行人道路及行車線資料 © 香港特別行政區政府及相關機構。地政總署、運輸署，空間數據共享平台。'}
             </Text>
           </View>
@@ -534,6 +584,14 @@ const styles = StyleSheet.create({
   timeError: { width:'100%', fontSize:12, color:COLORS.hkRed },
   minibusFilter: { borderRadius: 11, paddingVertical: 9, paddingHorizontal: 13, backgroundColor: '#E7F6F3', borderWidth: 1, borderColor: '#B7E3DA' },
   minibusFilterText: { color: COLORS.jade, fontWeight: '700', fontSize: 12 },
+  feederBox: { marginHorizontal: 12, marginBottom: 10, padding: 12, borderRadius: 14, backgroundColor: COLORS.bgCard, borderWidth: 1, borderColor: COLORS.border },
+  feederTitle: { fontWeight: '800', fontSize: 13, color: COLORS.textPrimary },
+  feederRow: { flexDirection: 'row', marginTop: 7, alignItems: 'center', gap: 8 },
+  feederStop: { color: COLORS.textSecondary, width: '25%', fontSize: 11, lineHeight: 16 },
+  feederButtons: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
+  feederButton: { backgroundColor: '#E7F6F3', borderWidth: 1, borderColor: 'transparent', borderRadius: 9, paddingHorizontal: 8, paddingVertical: 8, maxWidth: '100%' },
+  feederActive: { borderColor: COLORS.jade },
+  feederCode: { color: COLORS.jade, fontSize: 12, fontWeight: '700' },
   countTitle: { color: COLORS.textPrimary, fontSize: 15, fontWeight: '800' },
   countMetaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flex: 1 },
   countMeta: { color: COLORS.textTertiary, fontSize: 10, textAlign: 'right', flexShrink: 1 },

@@ -37,6 +37,8 @@ export interface IndexedRoute {
   /** Weekday mask (Monday first), origin departure time band, headway and omitted stop sequences. */
   windows?: [number, number, number, number?, number[]?][];
   /** At each station, downstream terminus sequence plus first and last trains. */
+  /** Stop-pair seconds (0 if missing), time-band percentages, optional schedule allowance in seconds. */
+  intervals?: [number[], number[], number[]?];
   railHours?: [number, number, number][][];
   names?: [string, string, string, string];
   stopOverrides?: Record<number, string>;
@@ -76,6 +78,10 @@ export interface JourneyWalk {
   meters: number;
   minutes: number;
   source: 'routed' | 'estimated';
+  /** Gaps beyond the street graph, distinct from an estimated walk within a building. */
+  startGapMeters?: number;
+  endGapMeters?: number;
+  buildingMeters?: number;
   geometry?: { lat: number; lng: number }[];
   exit?: string;
   insideMinutes?: number;
@@ -84,6 +90,7 @@ export interface JourneyWalk {
 export interface IndexedJourneyLeg {
   walk?: JourneyWalk;
   waitMinutes?: number;
+  runningUncertainty?: number;
   provider: ProviderId;
   route: string;
   bound: 'O' | 'I';
@@ -151,6 +158,7 @@ export interface IndexedJourneyOption {
 }
 
 export interface JourneyPoint {
+  stationEntrance?: boolean;
   lat: number;
   lng: number;
   name: string;

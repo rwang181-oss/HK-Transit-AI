@@ -75,16 +75,32 @@ export function JourneyOptionCard({
       const minutes = Math.round(walk.insideMinutes);
       details.push(language === 'en' ? 'incl. ~' + minutes + ' min in station' : '含站內約 ' + minutes + ' 分鐘');
     }
-    if (walk.source === 'estimated' && walk.meters) details.push(language === 'en' ? 'estimated walk' : '步行估算');
+    if (walk.buildingMeters) {
+      details.push(language === 'en' ? 'via a mapped entrance, ~' + walk.buildingMeters + ' m inside'
+        : '經已標示出入口，場內約 ' + walk.buildingMeters + ' 米');
+    }
+    if (walk.startGapMeters) details.push(language === 'en' ? 'first ~' + walk.startGapMeters + ' m estimated'
+      : '起段約 ' + walk.startGapMeters + ' 米為估算');
+    if (walk.endGapMeters) details.push(language === 'en' ? 'last ~' + walk.endGapMeters + ' m estimated'
+      : '末段約 ' + walk.endGapMeters + ' 米為估算');
+    if (walk.source === 'estimated' && walk.meters && !walk.startGapMeters && !walk.endGapMeters)
+      details.push(language === 'en' ? 'estimated walk' : '步行估算');
     return details.length ? ' · ' + details.join(' · ') : '';
   };
-  const inside = option.access?.insideMinutes || option.egress?.insideMinutes ||
-    option.itinerary.legs.some(l=>l.walk?.insideMinutes);
-  const walkingSourceLabel = option.walkingSource === 'routed'
-    ? inside
-      ? language === 'en' ? 'Footpaths + estimated station time' : '按行人道路計算，站內時間為估算'
-      : language === 'en' ? 'Road-routed walk' : '按行人道路計算'
-    : language === 'en' ? 'Walking estimate' : '步行時間為估算';
+  const walks = [option.access, option.egress, ...option.itinerary.legs.map(l => l.walk)];
+  const inside = walks.some(w => w?.insideMinutes);
+  const buildings = walks.reduce((s, w) => s + (w?.buildingMeters || 0), 0);
+  const gaps = walks.reduce((s, w) => s + (w?.startGapMeters || 0) + (w?.endGapMeters || 0), 0);
+  const fallback = walks.some(w => w?.source === 'estimated' && w.meters && !w.startGapMeters && !w.endGapMeters);
+  const en = language === 'en';
+  const labels = [];
+  if (option.walkingSource === 'routed' || (gaps && !fallback))
+    labels.push(en ? 'Road-routed walk' : '按行人道路計算');
+  if (gaps) labels.push(en ? '~' + gaps + ' m unmapped' : '接駁約 ' + gaps + ' 米為估算');
+  if (buildings) labels.push(en ? '~' + buildings + ' m indoors' : '場內約 ' + buildings + ' 米為估算');
+  if (inside) labels.push(en ? 'estimated station time' : '站內時間為估算');
+  if (fallback || !labels.length) labels.push(en ? 'Walking estimate' : '步行時間為估算');
+  const walkingSourceLabel = labels.join(' · ');
 
   return (
     <View style={[styles.card, selected && styles.cardSelected]}>
@@ -115,12 +131,13 @@ export function JourneyOptionCard({
               {t('journey.walk')} {Math.round(option.walkingMeters)} m · {Math.max(1, Math.round(option.walkingMinutes))} {t('eta.min')}
             </Text>
           )}
+          <Text style={styles.metric}>{en ? 'Ride' : '車程'} {Math.round(option.rideMinutes)} {t('eta.min')}</Text>
           <Text style={styles.metric}>{t('journey.wait')} {Math.round(option.waitMin + (option.transferWaitMinutes || 0))} {t('eta.min')}</Text>
         </View>
 
         <View style={styles.statusRow}>
           <Text style={[styles.status, option.walkingSource === 'routed' && styles.statusRouted]}>
-            {option.walkingMeters > 0 ? walkingSourceLabel : ''}
+            {option.walkingMeters > 0 || inside ? walkingSourceLabel : ''}
           </Text>
           <Text style={[styles.status, option.waitStatus === 'live' && styles.statusLive]}>
             {option.waitStatus === 'live' ? '● ' : ''}{t(`journey.etaStatus.${option.waitStatus}`)}
@@ -214,7 +231,7 @@ const styles = StyleSheet.create({
   metric: { color: COLORS.textSecondary, fontSize: 11, backgroundColor: COLORS.bgRaised, borderRadius: 9, paddingHorizontal: 8, paddingVertical: 5 },
   directMetric: { color: COLORS.jade, backgroundColor: '#E7F6F3', fontWeight: '700' },
   statusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 10 },
-  status: { color: COLORS.textTertiary, fontSize: 10 },
+  status: { color: COLORS.textTertiary, fontSize: 11, flexShrink: 1, lineHeight: 16 },
   statusRouted: { color: COLORS.jade, fontWeight: '600' },
   statusLive: { color: COLORS.etaUrgent, fontWeight: '700' },
   warning: { color: COLORS.etaWarning, fontSize: 10, textAlign: 'right', marginTop: 6 },

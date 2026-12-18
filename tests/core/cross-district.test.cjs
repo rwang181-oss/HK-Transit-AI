@@ -43,6 +43,7 @@ test('a direct minibus serving a dense destination remains visible alongside rai
 test('separate roadside poles can connect two minibuses or a minibus and a bus', async () => {
   const lines = await trip([22.41951, 114.20516], [22.37994, 114.20129]);
   assert.ok(lines.includes('GMB:28K/GMB:811'), lines.join(' '));
+  assert.ok(lines.includes('GMB:28K/KMB:A41'), lines.join(' '));
   const withBus = await trip([22.41951, 114.20516], [22.37994, 114.20129], ['28K', 'A41']);
   assert.deepEqual(withBus, ['GMB:28K/KMB:A41']);
   assert.deepEqual(await trip([22.41951, 114.20516], [22.37994, 114.20129], ['A41', '28K']), []);
@@ -50,6 +51,7 @@ test('separate roadside poles can connect two minibuses or a minibus and a bus',
 test('minibus feeders survive an interchange between two MTR lines', async () => {
   const lines = await trip([22.24956, 114.15436], [22.28121, 114.1284]);
   assert.ok(lines.some((l) => l.startsWith('GMB:') && l.endsWith('/MTR:SIL/MTR:ISL')));
+  assert.ok(lines.includes('GMB:39C/MTR:SIL/MTR:ISL'), lines.join(' '));
   const filtered = await trip([22.24956, 114.15436], [22.28121, 114.1284], ['39C']);
   assert.ok(filtered.includes('GMB:39C/MTR:SIL/MTR:ISL'), filtered.join(' '));
   for (const want of ['GMB:63A/GMB:23', 'CTB:7'])
@@ -165,6 +167,9 @@ test('offline production tiles can move a boarding point to a faster walk on the
   assert.ok(option.access.geometry.length > 10);
   assert.ok(option.access.meters > 400 && option.access.meters < 850);
   assert.equal(option.access.source, 'routed');
+  assert.ok(option.egress.endGapMeters > 50 && option.egress.endGapMeters < 85);
+  assert.ok(option.egress.geometry.length > 5);
+  assert.equal(option.walkingSource, 'estimated');
   assert.equal(option.itinerary.legs[0].fromHubId, option.boardHub.id);
   assert.equal(option.geometry.at(-1).kind, 'end');
 });
@@ -182,4 +187,103 @@ test('a longer headway widens the displayed arrival range', () => {
     return latestArrivalMs - earliestArrivalMs;
   }
   assert.ok(windowFor(30) > windowFor(5));
+});
+
+test('measured sections use local boarding time, retain missing data and do not double-apply', () => {
+  const { estimateRunningTime } = require('../../.core-test-dist/journey/index/runningTime');
+  const service = {
+    cumulativeMinutes: [0, 2, 6, 9],
+    intervals: [
+      [120, 240, 0],
+      [120, 100, 115, 80, 100, 95],
+    ],
+  };
+  const weekend = estimateRunningTime(service, 0, 2, at);
+  const peak = estimateRunningTime(service, 0, 2, Date.parse('2026-12-18T08:15:00+08:00'));
+  assert.ok(weekend.minutes < 6 && peak.minutes > 6);
+  assert.deepEqual(weekend, estimateRunningTime(service, 0, 2, at));
+  assert.equal(estimateRunningTime(service, 2, 3, at), undefined);
+  assert.equal(estimateRunningTime(service, 0, 2, at, [1]), undefined);
+  assert.equal(estimateRunningTime({ ...service, intervals: undefined }, 0, 2, at), undefined);
+  assert.equal(
+    estimateRunningTime(
+      {
+        ...service,
+        intervals: [
+          [60, 30],
+          [100, 100, 100, 100, 100, 100],
+        ],
+      },
+      0,
+      2,
+      at,
+    ).minutes,
+    6,
+  );
+  assert.ok(Object.values(index.routes).filter((r) => r.intervals).length > 3000);
+  for (const route of Object.values(index.routes)) {
+    if (!route.intervals) continue;
+    const [times, factors, buffer] = route.intervals;
+    assert.equal(times.length, route.hubs.length - 1);
+    assert.equal(factors.length, 6);
+    if (buffer) assert.equal(buffer.length, times.length);
+    const estimate = estimateRunningTime(route, 0, times.length, at);
+    if (estimate) assert.ok(Number.isFinite(estimate.minutes) && estimate.minutes >= 1, route.routeKey);
+  }
+});
+
+test('real walking tiles and default feeder shortcuts work without any prior route number', async (t) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { minibusSuggestions } = require('../../.core-test-dist/journey/index/suggestions');
+  const old = global.fetch;
+  t.after(() => {
+    global.fetch = old;
+  });
+  global.fetch = async (url) => {
+    const match = /\/data\/(entrances|footpaths\/-?\d+_\d+)\.bin\?/.exec(url);
+    if (!match) throw Error('offline');
+    return new Response(fs.readFileSync(path.join(__dirname, '../../public/data/', match[1] + '.bin')));
+  };
+  const plan = (y, x, v, u, departureMs = at) =>
+    createProgressiveJourneySession(
+      { name: 'from', lat: y, lng: x },
+      { name: 'to', lat: v, lng: u },
+      'recommended',
+      { departureMs, loadIndex: async () => index },
+    ).refined;
+  const lines = (option) =>
+    option.itinerary.legs
+      .filter((l) => l.kind === 'ride')
+      .map((l) => l.route.split('~')[0])
+      .join('>');
+  const shortcuts = (rows) => minibusSuggestions(rows).flatMap((g) => g.options);
+  const campus = await plan(22.41951, 114.20516, 22.37994, 114.20129);
+  const toBus = shortcuts(campus).find((o) => lines(o) === '28K>A41');
+  assert.ok(toBus, shortcuts(campus).map(lines).join(' '));
+  assert.ok(toBus.itinerary.legs[1].walk.meters < 100);
+  assert.match(toBus.itinerary.legs[2].fromNameTc, /希爾頓/);
+  // After the longer walk a peak-only departure can be missed. The
+  // regular pattern serving the same stop pair should still be available.
+  const peak = await plan(22.41951, 114.20516, 22.37994, 114.20129, Date.parse('2026-12-21T17:45:00+08:00'));
+  assert.ok(shortcuts(peak).some(o => lines(o) === '28K>A41'));
+  const toRail = shortcuts(await plan(22.24956, 114.15436, 22.28121, 114.1284)).find(
+    (o) => lines(o) === '39C>SIL>ISL',
+  );
+  assert.ok(toRail);
+  assert.equal(toRail.itinerary.legs[1].walk.exit, 'B');
+  assert.ok(toRail.itinerary.legs[1].walk.meters < 230);
+  assert.ok(toRail.itinerary.legs[3].walk.insideMinutes > 0);
+  assert.equal(toRail.walkingSource, 'routed');
+  const mall = (await plan(22.34075, 114.18026, 22.29835, 114.1681))[0];
+  assert.ok(mall.egress.buildingMeters > 0 && mall.egress.buildingMeters < mall.egress.meters);
+  assert.equal(mall.egress.geometry.at(-1).lat, 22.29835);
+  const twoMinibuses = (await plan(22.35898, 114.10758, 22.37626, 114.11152)).find(
+    (o) => lines(o) === '312>95M',
+  );
+  assert.ok(twoMinibuses);
+  const between = twoMinibuses.itinerary.legs[1].walk;
+  assert.ok(between.source === 'routed' && between.meters > 220 && between.meters <= 450);
+  const feeder = (await plan(22.4273, 114.23118, 22.37276, 114.17869)).map(lines);
+  assert.ok(feeder.includes('807K>EAL') && feeder.includes('807C>EAL'));
 });

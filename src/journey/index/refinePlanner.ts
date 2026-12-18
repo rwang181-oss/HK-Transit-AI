@@ -27,13 +27,16 @@ const WALK_FACTOR = 1.35;
 const WALK_METERS_PER_MINUTE = 70;
 const TRANSFER_WAIT_MINUTES = 4;
 const ENRICH_CONCURRENCY = 4;
-const MAX_CANDIDATES = 18;
+const MAX_CANDIDATES = 24;
 const MAX_LIVE_REQUESTS = 8;
 
 export interface RefinementWalkingRoute {
   meters: number;
   minutes: number;
   source: 'routed' | 'estimated';
+  startGapMeters?: number;
+  endGapMeters?: number;
+  buildingMeters?: number;
   geometry?: Array<{ lat: number; lng: number }>;
 }
 
@@ -178,6 +181,63 @@ function shortlist(initial: IndexedJourneyOption[], options: IndexedJourneyOptio
     )
     .sort((a, b) => a.walkingMeters - b.walkingMeters);
   if (minimal[0]) add(minimal[0]);
+  // Rank the best approach to each station separately. Many routes can
+  // converge at one station and would otherwise crowd out a nearer feeder.
+  const byEntry = new Map<string, IndexedJourneyOption>();
+  const viaLine = new Map<string, IndexedJourneyOption[]>();
+  const feederTerminals = new Map<string, IndexedJourneyOption>();
+  const atPole = new Map<string, IndexedJourneyOption[]>();
+  const feederCost = (o: IndexedJourneyOption) => o.totalMinutes + o.walkingMeters / 50;
+  for (const row of ranked) {
+    if (row.boardProvider !== 'GMB' || !row.itinerary.transfers || row.totalMinutes > best + 30) continue;
+    const rides = row.itinerary.legs.filter((l) => l.kind === 'ride');
+    const [a, b] = rides;
+    if (rides.length === 2 && b.provider === 'MTR') {
+      const approaches = viaLine.get(b.route) || [];
+      if (
+        !approaches.length ||
+        (approaches.length === 1 &&
+          row.boardHub === approaches[0].boardHub &&
+          lines(approaches[0])[0] !== lines(row)[0] &&
+          row.totalMinutes <= approaches[0].totalMinutes + 10)
+      )
+        approaches.push(row);
+      viaLine.set(b.route, approaches);
+    }
+    if (
+      rides.length === 2 &&
+      b.provider === 'GMB' &&
+      b.fromSeq === 0 &&
+      a.toSeq! - a.fromSeq! >= 2 &&
+      b.toSeq! >= 2 &&
+      !feederTerminals.has(row.boardHub.id)
+    )
+      feederTerminals.set(row.boardHub.id, row);
+    if (rides.length === 3 && b.provider === 'MTR' && rides[2].provider === 'MTR') {
+      const prev = byEntry.get(b.fromHubId);
+      if (!prev || feederCost(row) < feederCost(prev)) byEntry.set(b.fromHubId, row);
+    }
+    // Also retain distinct onward buses serving the same short interchange.
+    // Their waits and the walk from their alighting stops can differ greatly.
+    if (
+      rides.length !== 2 ||
+      (b.provider !== 'KMB' && b.provider !== 'CTB') ||
+      a.toSeq! - a.fromSeq! < 2 ||
+      b.toSeq! - b.fromSeq! < 2 ||
+      (row.itinerary.legs.find((l) => l.kind === 'transfer')?.walk?.meters || 0) > 90
+    )
+      continue;
+    const pole = a.toHubId;
+    const group = atPole.get(pole) || [];
+    if (!group.some((o) => lines(o)[1] === lines(row)[1])) group.push(row);
+    atPole.set(pole, group);
+  }
+  const compareFeeders = (a: IndexedJourneyOption, b: IndexedJourneyOption) => feederCost(a) - feederCost(b);
+  for (const row of [...byEntry.values()].sort(compareFeeders).slice(0, 3)) add(row);
+  const poles = [...atPole.values()].sort((a, b) => compareFeeders(a[0], b[0])).slice(0, 2);
+  for (let i = 0; i < 3; i++) for (const group of poles) if (group[i]) add(group[i]);
+  for (const group of [...viaLine.values()].slice(0, 3)) for (const row of group) add(row);
+  for (const row of [...feederTerminals.values()].slice(0, 3)) add(row);
   const directMinibuses = new Set<string>();
   for (const row of ranked) {
     if (row.itinerary.isDirect && row.boardProvider === 'GMB' && row.totalMinutes <= best + 30) {
@@ -186,6 +246,9 @@ function shortlist(initial: IndexedJourneyOption[], options: IndexedJourneyOptio
       if (directMinibuses.size === 8) break;
     }
   }
+  // Give direct and one-rail connections their own turn before filling
+  // the rest by overall rank. Several branches can share one rail line.
+  for (const row of ranked.filter((o) => o.itinerary.isDirect).slice(0, 8)) add(row);
   const groups = new Set<string>();
   for (const row of ranked) {
     if (row.totalMinutes > best + 28) continue;
@@ -198,29 +261,19 @@ function shortlist(initial: IndexedJourneyOption[], options: IndexedJourneyOptio
     if (!row.itinerary.transfers || group.includes('GMB') || group.split('>').every((p) => p === 'MTR'))
       add(row);
   }
-  for (const row of ranked.filter((o) => o.itinerary.isDirect).slice(0, 6)) add(row);
-  const feeders = feasible.filter(
+  const feeders = ranked.filter(
     (o) =>
       o.itinerary.transfers === 1 &&
+      o.totalMinutes <= best + 28 &&
       o.itinerary.legs.some((l) => l.provider === 'GMB') &&
       o.itinerary.legs.some((l) => l.kind === 'ride' && l.provider === 'MTR'),
   );
-  for (const row of feeders.slice(0, 4)) add(row);
-  const trainEntries = new Set<string>();
-  for (const row of feasible) {
-    const rides = row.itinerary.legs.filter((l) => l.kind === 'ride');
-    if (
-      rides.length !== 3 ||
-      rides[0].provider !== 'GMB' ||
-      rides[1].provider !== 'MTR' ||
-      rides[2].provider !== 'MTR'
-    )
-      continue;
-    if (!trainEntries.has(rides[1].fromHubId)) {
-      trainEntries.add(rides[1].fromHubId);
-      add(row);
-    }
-    if (trainEntries.size === 3) break;
+  const railFeeders = new Set<string>();
+  for (const row of feeders) {
+    const code = lines(row).find((line) => line.startsWith('GMB:'))!;
+    if (!railFeeders.has(code)) add(row);
+    railFeeders.add(code);
+    if (railFeeders.size === 5) break;
   }
   const boarding = new Set(candidates.map((o) => lines(o)[0]));
   for (const row of ranked) {
@@ -230,7 +283,30 @@ function shortlist(initial: IndexedJourneyOption[], options: IndexedJourneyOptio
     add(row);
   }
   for (const row of ranked) add(row);
-  return candidates;
+  // A short working and a regular departure can have the same public
+  // number. Keep bounded fallbacks until the actual walks have confirmed
+  // the transfer clock. Prefer another service at the same interchange.
+  const variants = new Map<string, IndexedJourneyOption[]>();
+  for (const option of ranked) {
+    const key = lines(option).join('>');
+    if (!sequences.has(key)) continue;
+    const list = variants.get(key) || [];
+    if (!list.some((o) => o.id === option.id)) list.push(option);
+    variants.set(key, list);
+  }
+  return candidates.map((primary) => {
+    const interchange = (option: IndexedJourneyOption) =>
+      option.itinerary.legs
+        .filter((l) => l.kind === 'ride')
+        .map((l) => l.fromHubId)
+        .join('>');
+    const hubs = interchange(primary);
+    const alternatives = (variants.get(lines(primary).join('>')) || [])
+      .filter((item) => item.id !== primary.id)
+      .sort((a, b) => Number(interchange(b) === hubs) - Number(interchange(a) === hubs))
+      .slice(0, 2);
+    return { primary, alternatives };
+  });
 }
 
 async function discoverIndexedCandidates(
@@ -392,7 +468,13 @@ async function refineOne(
   if (deps.isActive?.() === false) return option;
   if (
     transfers.some(
-      (walk, i) => walk.meters > 450 && rides[i].provider !== 'MTR' && rides[i + 1].provider !== 'MTR',
+      (walk, i) =>
+        rides[i].provider !== 'MTR' &&
+        rides[i + 1].provider !== 'MTR' &&
+        (walk.meters > 450 ||
+          (walk.source !== 'routed' &&
+            haversineMeters(rides[i].toLat, rides[i].toLng, rides[i + 1].fromLat, rides[i + 1].fromLng) >
+              220)),
     )
   )
     return null;
@@ -524,19 +606,28 @@ export async function refineJourneyOptions(
     ),
     policy,
   );
-  const enriched = await mapWithConcurrency(candidates, ENRICH_CONCURRENCY, async (option, i) => {
-    if (deps.isActive?.() === false) return option;
-    const result = await refineOne(
-      index,
-      option,
-      from,
-      to,
-      i < MAX_LIVE_REQUESTS ? deps : { ...deps, scheduled: true },
-      nowMs,
-    );
-    if (result && deps.isActive?.() !== false) deps.onUpdate?.(result);
-    return result;
-  });
+  const enriched = await mapWithConcurrency(
+    candidates,
+    ENRICH_CONCURRENCY,
+    async ({ primary, alternatives }, i) => {
+      if (deps.isActive?.() === false) return primary;
+      let result = await refineOne(
+        index,
+        primary,
+        from,
+        to,
+        i < MAX_LIVE_REQUESTS ? deps : { ...deps, scheduled: true },
+        nowMs,
+      );
+      // A retry must not spend a second live ETA request from the same slot.
+      for (const alternative of alternatives) {
+        if (result || deps.isActive?.() === false) break;
+        result = await refineOne(index, alternative, from, to, { ...deps, scheduled: true }, nowMs);
+      }
+      if (result && deps.isActive?.() !== false) deps.onUpdate?.(result);
+      return result;
+    },
+  );
   const priced = enriched.filter((o): o is IndexedJourneyOption => o !== null);
   return applyJourneyPolicy(priced, policy);
 }

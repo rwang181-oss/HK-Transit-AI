@@ -1,5 +1,6 @@
 const { createHash } = require('node:crypto');
 const railTimes = require('../src/data/mtr_hours.json');
+const intervalData = require('../src/data/bus_intervals.json');
 const busTimes = require('../src/data/bus_times.json');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -320,7 +321,8 @@ function buildJourneyIndex(topologies, options = {}) {
     // A route number can survive a reroute. Only use matched times while the
     // exact ordered operator stop IDs are still the ones in the GTFS import.
     const timing = busTimes[routeKey];
-    const signature = timing && createHash('sha256').update(links.map(link => link.stopId).join(',')).digest('hex').slice(0, 16);
+    const evidence = intervalData[routeKey];
+    const signature = (timing || evidence) && createHash('sha256').update(links.map(link => link.stopId).join(',')).digest('hex').slice(0, 16);
     const matched = timing && signature === timing[0] && timing[1] > 0;
     const distances = matched && timing[3];
     const minibus = first.provider === 'GMB';
@@ -341,6 +343,7 @@ function buildJourneyIndex(topologies, options = {}) {
       });
     }
     const total = cumulativeMinutes[cumulativeMinutes.length - 1];
+    const road = profiled && matched && timing[1] > total ? cumulativeMinutes.slice() : null;
     if (matched && total > 0) {
       // Some minibus timetables assume clear roads with no intermediate
       // stops. Retain slower scheduled journeys and allow for local traffic.
@@ -364,7 +367,16 @@ function buildJourneyIndex(topologies, options = {}) {
         .map(([terminus, hours]) => [links.findIndex(r => r.stopId === terminus), ...hours])
         .filter(([end]) => end > seq)
     );
+    const intervals = evidence && evidence[0] === signature && evidence[1].length === hubIds.length - 1
+      ? [evidence[1], evidence[2]] : null;
+    if (intervals && road) {
+      // Retain the additional time assigned from an end-to-end timetable
+      // separately. A short section need not incur all of that allowance.
+      intervals.push(road.slice(1).map((value, i) => Math.max(0, Math.round(60 *
+        (cumulativeMinutes[i + 1] - cumulativeMinutes[i] - value + road[i])))));
+    }
     routes[routeKey] = {
+      ...(intervals && { intervals }),
       ...(railHours && { railHours }),
       ...(windows && { windows }),
       ...(endpoint && { names: [endpoint.orig_en, endpoint.orig_tc, endpoint.dest_en, endpoint.dest_tc] }),
@@ -438,7 +450,7 @@ function compactNetwork(index) {
   ]);
   const services = Object.values(index.routes).map(route => [
     route.routeKey, route.hubs.map(id => offsets.get(id)), route.cumulativeMinutes,
-    route.names, route.stopOverrides, route.windows, ...(route.railHours ? [route.railHours] : []),
+    route.names, route.stopOverrides, route.windows, ...(route.intervals ? [null, route.intervals] : route.railHours ? [route.railHours] : []),
   ]);
   return {
     'stations.json': { meta: index.meta, stations, places: require('../src/data/places.json') },

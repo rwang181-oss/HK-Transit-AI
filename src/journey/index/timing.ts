@@ -15,6 +15,7 @@ import type {
   JourneyPoint,
   JourneyWalk,
 } from './types';
+import { estimateRunningTime } from './runningTime';
 import { getRouteServiceKey } from '../providers/types';
 
 export function serviceFor(index: JourneyIndexBundle, leg: IndexedJourneyLeg) {
@@ -34,7 +35,9 @@ function arrivalWindow(
   // frequent train and an infrequent bus. This is a planning estimate.
   const rides = legs.filter((l) => l.kind === 'ride');
   const waits = rides.map((ride, i) => (live && i === 0 ? 1 : ride.waitMinutes || 0));
-  const traffic = rides.map((ride) => ride.minutes * (ride.provider === 'MTR' ? 0.04 : 0.12));
+  const traffic = rides.map((ride) =>
+    Math.max(ride.runningUncertainty || 0, ride.minutes * (ride.provider === 'MTR' ? 0.04 : 0.12)),
+  );
   const allowance = Math.ceil(Math.hypot(walking * (routed ? 0.1 : 0.25), ...waits, ...traffic));
   const estimatedArrivalMs = nowMs + totalMinutes * 60_000;
   return {
@@ -104,14 +107,30 @@ export function priceJourney(
       route.provider === 'CTB'
         ? servicePeriod(route, ride.fromSeq!, atStop, ride.toSeq!)?.skipped
         : undefined;
-    legs.push({ ...ride, waitMinutes: wait, skippedStops });
-    rideMinutes += ride.minutes;
-    elapsed += wait + ride.minutes;
+    const estimate = estimateRunningTime(
+      route,
+      ride.fromSeq!,
+      ride.toSeq!,
+      atStop + wait * 60000,
+      skippedStops,
+    );
+    const minutes = estimate?.minutes ?? ride.minutes;
+    legs.push({
+      ...ride,
+      minutes,
+      runningUncertainty: estimate?.uncertainty,
+      waitMinutes: wait,
+      skippedStops,
+    });
+    rideMinutes += minutes;
+    elapsed += wait + minutes;
   }
 
   const walkingMinutes = access.minutes + transferMinutes + egress.minutes;
   const walkingMeters = Math.round(walks.reduce((sum, walk) => sum + walk.meters, 0));
-  const routed = walks.every((walk) => walk.source === 'routed');
+  // Indoor time and outdoor geometry have different provenance. A change
+  // of platforms does not turn the street walk into a straight-line guess.
+  const routed = walks.every((walk) => walk.source === 'routed' || (!walk.meters && !!walk.insideMinutes));
   const totalMinutes = Math.round(elapsed + egress.minutes);
   const waitStatus = timings?.departure?.status || 'estimated';
   const nextBusMin = access.minutes + waitMin;
