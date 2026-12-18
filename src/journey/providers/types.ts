@@ -1,4 +1,4 @@
-export type ProviderId = 'KMB' | 'CTB' | 'GMB' | 'MTR';
+export type ProviderId = 'KMB' | 'CTB' | 'GMB' | 'MTR' | 'LRT' | 'PTRAM';
 
 export interface Route {
   route: string; // "1A" / "1" / "26" / "EAL"

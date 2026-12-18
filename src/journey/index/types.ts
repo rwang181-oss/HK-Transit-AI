@@ -34,8 +34,8 @@ export interface IndexedRoute {
   route: string;
   bound: 'O' | 'I';
   routeVariant?: string;
-  /** Weekday mask (Monday first), first and last origin departures in HK minutes. */
-  windows?: [number, number, number, number?][];
+  /** Weekday mask (Monday first), origin departure time band, headway and omitted stop sequences. */
+  windows?: [number, number, number, number?, number[]?][];
   /** At each station, downstream terminus sequence plus first and last trains. */
   railHours?: [number, number, number][][];
   names?: [string, string, string, string];
@@ -90,6 +90,7 @@ export interface IndexedJourneyLeg {
   routeVariant?: string;
   fromSeq?: number;
   toSeq?: number;
+  skippedStops?: number[];
   fromNameTc?: string;
   toNameTc?: string;
   fromHubId: string;
@@ -161,6 +162,7 @@ export interface FastPlannerStats {
 }
 
 export interface FastPlannerOptions {
+  via?: string[];
   nowMs?: number;
   maxResults?: number;
   maxHubCandidates?: number;

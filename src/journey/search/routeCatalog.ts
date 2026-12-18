@@ -17,7 +17,7 @@ export interface RouteCatalogResult {
 
 export type ProviderLoader = (id: ProviderId) => Promise<Pick<TransitProvider, 'fetchRoutes'>>;
 
-const PROVIDERS: ProviderId[] = ['KMB', 'CTB', 'GMB', 'MTR'];
+const PROVIDERS: ProviderId[] = ['KMB', 'CTB', 'GMB', 'MTR', 'LRT', 'PTRAM'];
 
 const providerRank = new Map(PROVIDERS.map((provider, index) => [provider, index]));
 
@@ -48,7 +48,7 @@ export async function loadRouteCatalog(loadProvider: ProviderLoader): Promise<Ro
   const settled = await Promise.all(PROVIDERS.map(async (provider) => {
     try {
       const rows = await (await loadProvider(provider)).fetchRoutes();
-      return { provider, rows, error: '' };
+      return { provider, rows: rows || [], error: '' };
     } catch (error) {
       return { provider, rows: [] as Route[], error: error instanceof Error ? error.message : String(error) };
     }
@@ -62,6 +62,7 @@ export async function loadRouteCatalog(loadProvider: ProviderLoader): Promise<Ro
 }
 
 const operatorNames: Record<string, ProviderId> = {
+  輕鐵:'LRT', 轻铁:'LRT', lrt:'LRT', 山頂纜車:'PTRAM', 山顶缆车:'PTRAM',
   九巴:'KMB', kmb:'KMB', 城巴:'CTB', citybus:'CTB', ctb:'CTB', 港鐵:'MTR', 港铁:'MTR', mtr:'MTR',
   小巴:'GMB', 專線小巴:'GMB', 专线小巴:'GMB', 綠色小巴:'GMB', 绿色小巴:'GMB', 綠巴:'GMB', 绿巴:'GMB',
   gmb:'GMB', minibus:'GMB', 'green minibus':'GMB',

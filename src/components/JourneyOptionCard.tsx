@@ -168,7 +168,7 @@ export function JourneyOptionCard({
               ) : t('journey.arriveHere')}
             </Text>
           </View>
-          {!scheduled && option.boardStopId && option.boardRoute ? (
+          {!scheduled && option.boardProvider !== 'PTRAM' && option.boardProvider !== 'LRT' && option.boardStopId && option.boardRoute ? (
             <Pressable onPress={onOpenEta} style={styles.etaButton}>
               <Text style={styles.etaButtonText}>{t('journey.viewLiveEta')}</Text>
             </Pressable>

@@ -84,20 +84,12 @@ def minutes(value):
 
 
 def service_ranges(times):
-    # Keep separate peak periods and merge identical hours across weekdays.
-    ranges = defaultdict(int)
-    for day in range(7):
-        merged = []
-        for start, end, weekdays in sorted(times):
-            if not weekdays[day]:
-                continue
-            if merged and start <= merged[-1][1] + 60:
-                merged[-1][1] = max(merged[-1][1], end)
-            else:
-                merged.append([start, end])
-        for start, end in merged:
-            ranges[start, end] |= 1 << day
-    return [[mask, start, end] for (start, end), mask in ranges.items()]
+    # A departure at one clock time isn't an hour-long service window.
+    bands = defaultdict(int)
+    for start, end, weekdays, _, frequency in times:
+        key = start, end, frequency
+        bands[key] |= sum(v << day for day, v in enumerate(weekdays))
+    return [[mask, start, end, headway] for (start, end, headway), mask in sorted(bands.items())]
 
 
 def timetable(source):
@@ -112,10 +104,12 @@ def timetable(source):
              for r in rows('routes') if r['route_type'] == '3'}
     trips = {r['trip_id']: (r['route_id'], calendar[r['service_id']])
              for r in rows('trips') if r['route_id'] in buses}
-    last = {r['trip_id']: minutes(r['end_time']) for r in rows('frequencies')}
+    freq = defaultdict(list)
+    for row in rows('frequencies'):
+        freq[row['trip_id']].append((minutes(row['start_time']), minutes(row['end_time']),
+                                     round(int(row['headway_secs'])/60, 2)))
     groups = defaultdict(list)
     current_trip = None
-    # Each timed terminal pair encloses one ordered stop sequence.
     for row in rows('stop_times'):
         trip = row['trip_id']
         if trip not in trips:
@@ -131,43 +125,85 @@ def timetable(source):
             route, weekdays = trips[trip]
             duration = minutes(row['arrival_time']) - start
             if 0 < duration < 360 and any(weekdays):
-                groups[route, tuple(ids)].append((start, last.get(trip, start), weekdays, duration))
+                for a,b,h in freq[trip] or [(start,start,0)]:
+                    groups[route, tuple(ids), trip.split('-')[1]].append((a,b,weekdays,duration,h))
     lookup = defaultdict(list)
-    for (route, ids), times in groups.items():
+    for (route, ids, direction), times in groups.items():
         agencies, code = buses[route]
         duration = statistics.median(x[3] for x in times)
-        ranges = service_ranges([x[:3] for x in times])
+        ranges = service_ranges(times)
         for agency in agencies:
-            if agency == 'GMB':
-                # Minibus numbers repeat across districts. Use the TD route ID
-                # and exact ordered stop IDs, including repeated stops on loops.
-                lookup[agency, route, ids].append((duration, ranges))
-            else:
-                lookup[agency, code].append(([stops[i] for i in ids], duration, ranges))
+            key = (agency, route, ids) if agency == 'GMB' else (agency, code)
+            lookup[key].append(([stops[i] for i in ids], duration, ranges, (int(route), int(direction))))
     return lookup
 
 
-def close(a, b):
-    return ((a[0] - b[0]) * 111000) ** 2 + ((a[1] - b[1]) * 103000) ** 2 <= 160 ** 2
+def gap(a, b):
+    return ((a[0] - b[0])*111000)**2 + ((a[1] - b[1])*103000)**2
 
 
-def match_score(actual, reference):
-    # Do not transfer a schedule across opposite directions or short workings.
-    if not close(actual[0], reference[0]) or not close(actual[-1], reference[-1]):
-        return 0
-    cursor = count = 0
-    for point in actual:
-        for i in range(cursor, min(cursor + 4, len(reference))):
-            if close(point, reference[i]):
-                cursor = i + 1
-                count += 1
-                break
-    return count / max(len(actual), len(reference))
+def align(actual, reference, radius=100):
+    # Longest ordered match, then shortest distance. Never jump across the
+    # return leg of a loop to compensate for a missing outbound stop.
+    prev = [(0, 0, ())]*(len(reference)+1)
+    for i,a in enumerate(actual):
+        curr = [prev[0]]
+        for j,b in enumerate(reference):
+            best = max(prev[j+1], curr[-1])
+            dist = gap(a, b)
+            terminal = (i == j == 0 or (i == len(actual)-1 and j == len(reference)-1))
+            if dist <= (160 if terminal else radius)**2:
+                n,err,matched = prev[j]
+                best = max(best, (n+1,err-dist,matched+((i,j),)))
+            curr.append(best)
+        prev = curr
+    return list(prev[-1][2])
 
 
-def import_bus_times(archive):
+def city_pattern(coords, ref, duration, bands):
+    """Citybus splits some loops into two operator directions. Match a
+    continuous ordered section and move its service clock to the split."""
+    pairs = align(coords, ref)
+    # Operator pole coordinates can be at opposite ends of a terminus.
+    # Only relax the radius for a complete, ordered, endpoint-anchored run.
+    if (len(pairs) < .82 * max(len(coords),len(ref)) and
+            gap(coords[0],ref[0]) <= 160**2 and gap(coords[-1],ref[-1]) <= 160**2):
+        wider = align(coords, ref, 160)
+        if len(wider) >= .82 * max(len(coords),len(ref)):
+            pairs = wider
+    if len(pairs) < 2:
+        return None
+    first, last = pairs[0][1], pairs[-1][1]
+    whole = first == 0 and last == len(ref)-1
+    if not whole:
+        # Require an end anchored on the GTFS trip and no internal fragments.
+        if first > 1 and last < len(ref)-2:
+            return None
+        if pairs[0][0] > 1 or pairs[-1][0] < len(coords)-2:
+            return None
+    size = last-first+1
+    score = len(pairs)/max(len(coords), size)
+    if score < .82 and not (score >= .6 and len(pairs) >= .9*min(size,len(coords))):
+        return None
+    if not whole:
+        # Only the two terminals have published times in this feed.
+        # Interpolate the clock from the ordered stops including dwell.
+        progress = [0]
+        for a,b in zip(ref, ref[1:]):
+            progress.append(progress[-1] + 0.6 + gap(a,b)**.5 / 300)
+        offset = round(duration*progress[first]/progress[-1])
+        duration = max(1, round(duration*(progress[last]-progress[first])/progress[-1], 2))
+        bands = [[mask, a+offset, b+offset, h] for mask,a,b,h in bands]
+    return score, duration, bands, [i for i,_ in pairs], (first,last) if not whole else None
+
+
+def import_bus_times(archive, road_files=None):
     with zipfile.ZipFile(archive) as source:
         lookup = timetable(source)
+    if road_files:
+        from road_profiles import load_lines, estimate_segments
+        road_lines = load_lines(*road_files)
+    previous = {} if road_files or not (DATA / 'bus_times.json').exists() else read('bus_times.json')
     matches = {}
     for provider in ['KMB', 'CTB', 'GMB']:
         data = read(provider.lower() + '.json')
@@ -178,31 +214,73 @@ def import_bus_times(archive):
         for (code, bound, variant), links in routes.items():
             ids = [r['stopId'] for r in sorted(links, key=lambda r: r['seq'])]
             coords = [stops[i] for i in ids if i in stops]
-            if len(coords) < 2:
+            if len(coords) != len(ids) or len(ids)<2:
                 continue
-            if provider == 'GMB':
-                choices = [(1.0, duration, ranges) for duration, ranges in
-                           lookup[provider, links[0]['sourceRouteId'], tuple(ids)]]
-            else:
-                choices = [(match_score(coords, ref), duration, ranges)
-                           for ref, duration, ranges in lookup[provider, code]]
-            best = max((c[0] for c in choices), default=0)
-            if best < 0.82:
+            source = (provider, links[0]['sourceRouteId'], tuple(ids)) if provider=='GMB' else (provider,code)
+            candidates = []
+            for ref, duration, bands, shape in lookup[source]:
+                span = None
+                if provider == 'CTB':
+                    pattern = city_pattern(coords, ref, duration, bands)
+                    if not pattern:
+                        continue
+                    score, duration, bands, matched, span = pattern
+                else:
+                    if provider == 'GMB':
+                        matched = list(range(len(ids)))
+                    else:
+                        if gap(coords[0],ref[0]) > 160**2 or gap(coords[-1],ref[-1]) > 160**2:
+                            continue
+                        matched = [i for i, _ in align(coords, ref)]
+                    score = len(matched)/max(len(ids),len(ref))
+                    if score < .82:
+                        continue
+                # A Citybus stop list can be a superset of daytime, early
+                # and night patterns. Attach each window only to its stops.
+                weight = sum(bin(mask).count('1')*(b-a+1) for mask,a,b,_ in bands)
+                candidates.append((score,weight,duration,bands,shape,matched,span,ref))
+            if not candidates:
                 continue
-            candidates = [c for c in choices if c[0] == best]
-            duration = statistics.median(c[1] for c in candidates)
-            windows = [w for c in candidates for w in c[2]]
+            best = max(c[0] for c in candidates)
+            if provider!='CTB':
+                candidates = [c for c in candidates if c[0]==best]
+            primary = max(candidates,key=lambda c:(c[1],c[0]))
+            duration = primary[2] if provider=='CTB' else statistics.median(c[2] for c in candidates)
+            windows = []
+            for score,weight,_,bands,shape,matched,_,_ in sorted(candidates,key=lambda c:-c[1]):
+                missing = sorted(set(range(len(ids)))-set(matched))
+                # Protect against serving skipped stops on alternate branches.
+                if provider=='CTB' and missing:
+                    windows += [w+[missing] for w in bands]
+                else:
+                    windows += bands
             key = f'{provider}:{code}:{bound}' + (f':serviceType={variant}' if variant != '1' else '')
             fingerprint = hashlib.sha256(','.join(ids).encode()).hexdigest()[:16]
-            matches[key] = [fingerprint, duration, windows]
+            timing = [fingerprint,duration,windows]
+            if road_files:
+                span = primary[6]
+                if span:
+                    full = estimate_segments(road_lines.get(primary[4]),primary[7],provider)
+                    segments = full[span[0]:span[1]] if full and span[1]-span[0]==len(coords)-1 else None
+                else:
+                    segments = estimate_segments(road_lines.get(primary[4]),coords,provider)
+                if segments:
+                    timing.append(segments)
+            elif (len(previous.get(key, [])) > 3 and previous[key][0] == fingerprint
+                  and previous[key][1] == duration):
+                timing.append(previous[key][3])
+            matches[key] = timing
     if len(matches) < 1000:
         raise ValueError('Too few matching bus routes')
     write('bus_times.json', matches)
-    print(f'{len(matches)} directions with GTFS times')
+    print(f'{len(matches)} timed directions and {sum(len(v)>3 for v in matches.values())} road profiles')
 
 
 if __name__ == '__main__':
-    import_locations(sys.argv[1])
-    import_bus_times(sys.argv[2])
-    if len(sys.argv) > 3:
-        import_rail_hours(sys.argv[3])
+    if sys.argv[1] == '--roads':
+        import_bus_times(sys.argv[2], sys.argv[3:5])
+    else:
+        import_locations(sys.argv[1])
+        import_bus_times(sys.argv[2], sys.argv[4:6])
+        if len(sys.argv) > 3:
+            import_rail_hours(sys.argv[3])

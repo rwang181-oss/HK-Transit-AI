@@ -1,0 +1,185 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { buildJourneyIndex, loadProjectTopologies } = require('../../scripts/build-journey-index.cjs');
+const { createProgressiveJourneySession } = require('../../.core-test-dist/journey/index/progressivePlanner');
+const { runsNear, expectedWait } = require('../../.core-test-dist/journey/index/itinerary');
+const { conservativeWalkingRoute } = require('../../.core-test-dist/journey/walking/walkingRouter');
+const index = buildJourneyIndex(loadProjectTopologies());
+index.hubById = new Map(index.hubs.map((h) => [h.id, h]));
+const at = Date.parse('2026-12-19T10:30:00+08:00');
+const trip = async (a, b, via) => {
+  const rows = await createProgressiveJourneySession(
+    { lat: a[0], lng: a[1], name: 'a' },
+    { lat: b[0], lng: b[1], name: 'b' },
+    'recommended',
+    {
+      via,
+      departureMs: at,
+      loadIndex: async () => index,
+      refinementDeps: {
+        routeWalking: conservativeWalkingRoute,
+        fetchDeparture: async () => assert.fail('scheduled ETA'),
+        yieldToBrowser: async () => {},
+      },
+    },
+  ).refined;
+  return rows.map((o) =>
+    o.itinerary.legs
+      .filter((l) => l.kind === 'ride')
+      .map((l) => l.provider + ':' + l.route.split('~')[0])
+      .join('/'),
+  );
+};
+test('weekday and weekend trunk services coexist with late diversions on Citybus', () => {
+  const r = index.routes['CTB:7:O'];
+  assert.ok(runsNear(r, 0, at));
+  assert.ok(!runsNear(r, 0, at - 8 * 3600000));
+  assert.ok(expectedWait(r, 0, at) > 0);
+});
+test('a direct minibus serving a dense destination remains visible alongside rail alternatives', async () => {
+  const lines = await trip([22.2609, 114.13009], [22.28019, 114.18424]);
+  assert.ok(lines.includes('GMB:10'), lines.join(' '));
+});
+test('separate roadside poles can connect two minibuses or a minibus and a bus', async () => {
+  const lines = await trip([22.41951, 114.20516], [22.37994, 114.20129]);
+  assert.ok(lines.includes('GMB:28K/GMB:811'), lines.join(' '));
+  const withBus = await trip([22.41951, 114.20516], [22.37994, 114.20129], ['28K', 'A41']);
+  assert.deepEqual(withBus, ['GMB:28K/KMB:A41']);
+  assert.deepEqual(await trip([22.41951, 114.20516], [22.37994, 114.20129], ['A41', '28K']), []);
+});
+test('minibus feeders survive an interchange between two MTR lines', async () => {
+  const lines = await trip([22.24956, 114.15436], [22.28121, 114.1284]);
+  assert.ok(lines.some((l) => l.startsWith('GMB:') && l.endsWith('/MTR:SIL/MTR:ISL')));
+  const filtered = await trip([22.24956, 114.15436], [22.28121, 114.1284], ['39C']);
+  assert.ok(filtered.includes('GMB:39C/MTR:SIL/MTR:ISL'), filtered.join(' '));
+  for (const want of ['GMB:63A/GMB:23', 'CTB:7'])
+    assert.ok(lines.includes(want), want + ' in ' + lines.join(' '));
+});
+test('grade-separated segments do not intersect, one-way links and hours are respected', () => {
+  const { findFootpath, makeGraph } = require('../../.core-test-dist/journey/walking/footpaths');
+  const links = [
+    [1, 0, 1, 1, 0, 1000, 0, 0, 10000, 30000, 10000, 30100],
+    [2, 1, 2, 2, 1, 1000, 0, [1, [[32, 600, 700]]], 10000, 30100, 10100, 30100],
+    [3, 2, 3, 1, 0, 1000, 0, 0, 10100, 30100, 10100, 30000],
+    [4, 4, 5, 1, 0, 1000, 0, 0, 10000, 30050, 10100, 30050],
+  ];
+  const a = { lat: 22.3, lng: 114.1 },
+    b = { lat: 22.3, lng: 114.101 };
+  const graph = makeGraph(links);
+  const path = findFootpath([graph], a, b, at);
+  assert.ok(path.meters >= 299 && path.geometry.length >= 4);
+  assert.equal(findFootpath([graph], b, a, at), null);
+  assert.equal(findFootpath([graph], a, b, at + 7200000), null);
+});
+
+test('Citybus patterns preserve departure gaps, split circular trips and skipped poles', () => {
+  const day = index.routes['CTB:7:O'];
+  assert.equal(expectedWait(day, 0, at), 10);
+  assert.equal(runsNear(day, 0, at, 5), false);
+  assert.equal(runsNear(day, 0, at, 13), true);
+  const loop = index.routes['CTB:22X:I'];
+  assert.ok(loop.windows.some((w) => w[0] & 32));
+  assert.ok(loop.cumulativeMinutes.at(-1) > 0 && loop.cumulativeMinutes.at(-1) < 8);
+  const evening = index.routes['CTB:X962:O'];
+  assert.ok(!runsNear(evening, 0, at));
+  const pm = Date.parse('2026-12-18T17:45:00+08:00');
+  assert.equal(expectedWait(evening, 0, pm), 5);
+  assert.equal(
+    runsNear(
+      {
+        ...evening,
+        windows: [
+          [16, 1000, 1000, 0],
+          [16, 1100, 1100, 0],
+        ],
+      },
+      0,
+      pm,
+    ),
+    false,
+  );
+  const night = { ...day, windows: [[16, 1450, 1500, 12]] };
+  assert.equal(expectedWait(night, 0, Date.parse('2026-12-19T00:30:00+08:00')), 6);
+  assert.equal(runsNear({ ...day, route: 'NA9', windows: undefined }, 0, at), false);
+});
+test('whole-network road profiles preserve bus totals, monotonic stops and plausible express weights', () => {
+  const times = require('../../src/data/bus_times.json');
+  let roads = 0,
+    city = 0;
+  for (const [key, route] of Object.entries(index.routes)) {
+    const timing = times[key];
+    if (!timing) continue;
+    const [, duration, , road] = timing;
+    const cumulative = route.cumulativeMinutes;
+    if (route.provider === 'CTB' && route.windows?.length) city++;
+    if (!road) continue;
+    roads++;
+    assert.equal(road.length, route.hubs.length - 1, key);
+    assert.ok(road.every((m) => m > 0));
+    assert.ok(
+      cumulative.every((m, i) => Number.isFinite(m) && (!i || m > cumulative[i - 1])),
+      key,
+    );
+    if (route.provider !== 'GMB') assert.ok(Math.abs(cumulative.at(-1) - duration) < 0.001, key);
+  }
+  assert.ok(roads > 3000 && city >= 640);
+  const motorway = index.routes['KMB:271:O'].cumulativeMinutes;
+  assert.ok(motorway[8] - motorway[7] < 22);
+  assert.ok(index.routes['GMB:101M~2003240-I:I'].cumulativeMinutes.at(-1) > 25);
+});
+test('surface rail through loops, tram transfers and competing direct minibuses are visible', async () => {
+  const loop = index.routes['LRT:706:O'];
+  assert.equal(loop.hubs[0], loop.hubs.at(-1));
+  assert.equal(loop.hubs.length, 16);
+  assert.ok((await trip([22.4682, 114.00401], [22.44788, 114.00447])).includes('LRT:706'));
+  assert.ok(
+    (await trip([22.27053, 114.14979], [22.28467, 114.15822], ['PT', '9'])).includes('PTRAM:PT/GMB:9'),
+  );
+  const routes = await trip([22.2704, 114.13118], [22.28401, 114.13776]);
+  for (const code of ['22', '22S', '31']) assert.ok(routes.includes('GMB:' + code), routes.join(' '));
+});
+test('offline production tiles can move a boarding point to a faster walk on the same service', async (t) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const old = global.fetch;
+  t.after(() => {
+    global.fetch = old;
+  });
+  let loaded = 0;
+  global.fetch = async (url) => {
+    const file = /\/footpaths\/(-?\d+_\d+)\.bin\?/.exec(url);
+    if (!file) throw Error('external network disabled');
+    loaded++;
+    return new Response(
+      fs.readFileSync(path.join(__dirname, '../../public/data/footpaths/', file[1] + '.bin')),
+    );
+  };
+  const s = createProgressiveJourneySession(
+    { lat: 22.41951, lng: 114.20516, name: 'Campus' },
+    { lat: 22.37994, lng: 114.20129, name: 'Hospital' },
+    'recommended',
+    { via: ['73A'], departureMs: at, loadIndex: async () => index },
+  );
+  const option = (await s.refined).find((o) => o.itinerary.isDirect);
+  assert.ok(loaded > 0 && loaded < 14);
+  assert.ok(option.access.geometry.length > 10);
+  assert.ok(option.access.meters > 400 && option.access.meters < 850);
+  assert.equal(option.access.source, 'routed');
+  assert.equal(option.itinerary.legs[0].fromHubId, option.boardHub.id);
+  assert.equal(option.geometry.at(-1).kind, 'end');
+});
+
+test('a longer headway widens the displayed arrival range', () => {
+  const { priceJourney } = require('../../.core-test-dist/journey/index/timing');
+  const { rideLeg } = require('../../.core-test-dist/journey/index/itinerary');
+  const service = index.routes['CTB:7:O'];
+  const [from, to] = service.hubs.slice(0, 2).map((id) => index.hubById.get(id));
+  const ride = rideLeg(service, from, to, 3, 0, 1);
+  function windowFor(interval) {
+    const routes = { [service.routeKey]: { ...service, windows: [[127, 0, 1440, interval]] } };
+    const plan = priceJourney({ ...index, routes }, from, to, [ride], at);
+    const { latestArrivalMs, earliestArrivalMs } = plan.arrivalWindow;
+    return latestArrivalMs - earliestArrivalMs;
+  }
+  assert.ok(windowFor(30) > windowFor(5));
+});

@@ -10,6 +10,8 @@ const MODE_SPEED: Record<
   KMB: { kmh: 20, dwell: 0.6, circuity: 1.45 },
   CTB: { kmh: 20, dwell: 0.6, circuity: 1.45 },
   GMB: { kmh: 25, dwell: 0.5, circuity: 1.35 },
+  LRT: { kmh: 32, dwell: 0.48, circuity: 1.13 },
+  PTRAM: { kmh: 12, dwell: 0.45, circuity: 1.12 },
   MTR: { kmh: 35, dwell: 1.0, circuity: 1.12 },
 };
 

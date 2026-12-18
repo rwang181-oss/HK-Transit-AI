@@ -1,5 +1,12 @@
 import type { JourneyMode } from '../model/types';
-import { expectedWait, journeyGeometry, rideServiceSequence, routeStopId, runsNear } from './itinerary';
+import {
+  expectedWait,
+  journeyGeometry,
+  rideServiceSequence,
+  routeStopId,
+  runsNear,
+  servicePeriod,
+} from './itinerary';
 import { estimateWalk, transferLeg } from './pedestrian';
 import type {
   IndexedJourneyLeg,
@@ -14,12 +21,26 @@ export function serviceFor(index: JourneyIndexBundle, leg: IndexedJourneyLeg) {
   return index.routes[getRouteServiceKey(leg.provider, leg.route, leg.bound, leg.routeVariant)];
 }
 
-function arrivalWindow(totalMinutes: number, nowMs: number) {
+function arrivalWindow(
+  totalMinutes: number,
+  nowMs: number,
+  legs: IndexedJourneyLeg[],
+  live: boolean,
+  walking: number,
+  routed: boolean,
+) {
+  // A regular service can arrive anywhere in its interval. Combine the
+  // individual wait allowances rather than using the same fixed range for a
+  // frequent train and an infrequent bus. This is a planning estimate.
+  const rides = legs.filter((l) => l.kind === 'ride');
+  const waits = rides.map((ride, i) => (live && i === 0 ? 1 : ride.waitMinutes || 0));
+  const traffic = rides.map((ride) => ride.minutes * (ride.provider === 'MTR' ? 0.04 : 0.12));
+  const allowance = Math.ceil(Math.hypot(walking * (routed ? 0.1 : 0.25), ...waits, ...traffic));
   const estimatedArrivalMs = nowMs + totalMinutes * 60_000;
   return {
     estimatedArrivalMs,
-    earliestArrivalMs: Math.max(nowMs, estimatedArrivalMs - 2 * 60_000),
-    latestArrivalMs: estimatedArrivalMs + 5 * 60_000,
+    earliestArrivalMs: Math.max(nowMs, estimatedArrivalMs - Math.max(2, allowance) * 60_000),
+    latestArrivalMs: estimatedArrivalMs + Math.max(4, allowance + 2) * 60_000,
     remainingMinutes: totalMinutes,
     confidence: 'estimated' as const,
   };
@@ -45,7 +66,7 @@ export function priceJourney(
   to: JourneyPoint,
   rides: IndexedJourneyLeg[],
   nowMs: number,
-  timings?: Timings
+  timings?: Timings,
 ): IndexedJourneyOption | null {
   const first = rides[0];
   const boardHub = index.hubById.get(first.fromHubId)!;
@@ -79,7 +100,11 @@ export function priceJourney(
         : expectedWait(route, ride.fromSeq!, atStop, ride.toSeq);
     if (i) transferWaitMinutes += wait;
     else waitMin = wait;
-    legs.push({ ...ride, waitMinutes: wait });
+    const skippedStops =
+      route.provider === 'CTB'
+        ? servicePeriod(route, ride.fromSeq!, atStop, ride.toSeq!)?.skipped
+        : undefined;
+    legs.push({ ...ride, waitMinutes: wait, skippedStops });
     rideMinutes += ride.minutes;
     elapsed += wait + ride.minutes;
   }
@@ -121,7 +146,7 @@ export function priceJourney(
     fallbackHeadwayMinutes: Math.max(
       1,
       expectedWait(serviceFor(index, first), first.fromSeq!, nowMs + access.minutes * 60_000, first.toSeq) *
-        2
+        2,
     ),
     itinerary: {
       totalMinutes: Math.round(rideMinutes + transferMinutes),
@@ -136,7 +161,18 @@ export function priceJourney(
     boardRouteVariant: first.routeVariant,
     boardHub,
     alightHub,
-    geometry: journeyGeometry(index, from, to, legs, access.geometry, egress.geometry),
+    geometry: journeyGeometry(
+      index,
+      access.exit && !access.insideMinutes && access.geometry?.length
+        ? { ...from, ...access.geometry[0] }
+        : from,
+      egress.exit && !egress.insideMinutes && egress.geometry?.length
+        ? { ...to, ...egress.geometry.at(-1)! }
+        : to,
+      legs,
+      access.geometry,
+      egress.geometry,
+    ),
     comfortMetrics: {
       outdoorExposureMinutes: Math.round(walkingMinutes + waitMin + transferWaitMinutes),
       indoorTransitMinutes: 0,
@@ -147,9 +183,9 @@ export function priceJourney(
       reasons: ['estimatedComfort'],
     },
     comfortScores: Object.fromEntries(
-      ['recommended', 'fastest', 'shade', 'rain', 'indoor'].map((mode) => [mode, 0])
+      ['recommended', 'fastest', 'shade', 'rain', 'indoor'].map((mode) => [mode, 0]),
     ) as Record<JourneyMode, number>,
-    arrivalWindow: arrivalWindow(totalMinutes, nowMs),
+    arrivalWindow: arrivalWindow(totalMinutes, nowMs, legs, waitStatus === 'live', walkingMinutes, routed),
     notes,
   };
 }
@@ -157,7 +193,7 @@ export function priceJourney(
 export function interchangeWalk(
   index: JourneyIndexBundle,
   a: IndexedJourneyLeg,
-  b: IndexedJourneyLeg
+  b: IndexedJourneyLeg,
 ): JourneyWalk {
   if (a.toHubId === b.fromHubId && a.provider === 'MTR' && b.provider === 'MTR') {
     return { meters: 0, minutes: 3, insideMinutes: 3, source: 'estimated' };

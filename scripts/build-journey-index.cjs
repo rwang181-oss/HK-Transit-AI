@@ -16,6 +16,8 @@ const MODE_SPEED = {
   KMB: { kmh: 20, dwell: 0.6, circuity: 1.45 },
   CTB: { kmh: 20, dwell: 0.6, circuity: 1.45 },
   GMB: { kmh: 25, dwell: 0.5, circuity: 1.35 },
+  LRT: { kmh: 32, dwell: 0.48, circuity: 1.13 },
+  PTRAM: { kmh: 12, dwell: 0.45, circuity: 1.12 },
   MTR: { kmh: 35, dwell: 1.0, circuity: 1.12 },
 };
 
@@ -190,6 +192,7 @@ function loadProjectTopologies(rootDir = ROOT) {
     KMB: topologyFromSnapshot('KMB', read('kmb.json')),
     CTB: topologyFromSnapshot('CTB', read('ctb.json')),
     GMB: topologyFromSnapshot('GMB', read('gmb.json')),
+    ...read('surface_rail.json'),
     MTR: topologyFromSnapshot('MTR', read('mtr_stations.json')),
   };
 }
@@ -201,7 +204,7 @@ function mergeStops(topologies, options = {}) {
   const memberToHub = new Map();
   const idByMember = options.idByMember || {};
 
-  for (const provider of ['KMB', 'CTB', 'GMB', 'MTR']) {
+  for (const provider of ['KMB', 'CTB', 'GMB', 'MTR', 'LRT', 'PTRAM']) {
     const topology = topologies[provider];
     if (!topology) continue;
     for (const rawStop of topology.stops || []) {
@@ -318,14 +321,43 @@ function buildJourneyIndex(topologies, options = {}) {
     // exact ordered operator stop IDs are still the ones in the GTFS import.
     const timing = busTimes[routeKey];
     const signature = timing && createHash('sha256').update(links.map(link => link.stopId).join(',')).digest('hex').slice(0, 16);
+    const matched = timing && signature === timing[0] && timing[1] > 0;
+    const distances = matched && timing[3];
+    const minibus = first.provider === 'GMB';
+    const profiled = distances && distances.length === hubIds.length - 1 && distances.every(m => m > 0);
+    const expressMinutes = [0];
+    if (profiled) {
+      // Split each inter-stop road section into a local approach (junctions
+      // and dwell) and a faster uninterrupted part. Long motorway stretches
+      // should not absorb the bulk of the published end-to-end duration.
+      distances.forEach((metres, i) => {
+        const km = metres / 1000;
+        const local = Math.min(km, minibus ? 2.5 : 0.7);
+        const segment = minibus
+          ? 0.27 + local * 60 / 22 + (km - local) * 60 / 54
+          : 0.6 + local * 60 / 19 + (km - local) * 60 / 66;
+        cumulativeMinutes[i + 1] = cumulativeMinutes[i] + segment;
+        expressMinutes.push(expressMinutes[i] + (minibus ? 0 : (km - local) * 60 / 66));
+      });
+    }
     const total = cumulativeMinutes[cumulativeMinutes.length - 1];
-    const matched = timing && signature === timing[0] && total > 0;
-    if (matched) {
+    if (matched && total > 0) {
+      // Some minibus timetables assume clear roads with no intermediate
+      // stops. Retain slower scheduled journeys and allow for local traffic.
+      const duration = minibus && profiled ? Math.max(total, timing[1]) : timing[1];
+      // Preserve the published total, distributing extra running time over
+      // the streets with stops and junctions instead of the motorway.
+      const express = expressMinutes.at(-1);
+      const localScale = duration > total ? (duration - express) / (total - express) : duration / total;
       for (let i = 1; i < cumulativeMinutes.length; i++) {
-        cumulativeMinutes[i] = Number((cumulativeMinutes[i] * timing[1] / total).toFixed(3));
+        const fixed = duration > total ? expressMinutes[i] || 0 : 0;
+        cumulativeMinutes[i] = Number((fixed + (cumulativeMinutes[i] - fixed) * localScale).toFixed(3));
       }
     }
     const endpoint = endpoints.get(routeKey);
+    if (endpoint?.elapsed?.length === hubIds.length) {
+      cumulativeMinutes.splice(0, hubIds.length, ...endpoint.elapsed);
+    }
     const windows = endpoint?.windows?.length ? endpoint.windows : matched ? timing[2] : undefined;
     const railHours = first.provider === 'MTR' && links.map(({ stopId }, seq) =>
       Object.entries(railTimes[first.route]?.[stopId] || {})

@@ -1,3 +1,4 @@
+import { localFootpath } from './footpaths';
 import type { Coordinate } from '../model/types';
 import { haversineMeters } from '../graph/travelTime';
 
@@ -22,7 +23,7 @@ type FetchLike = (
     body?: string;
     signal?: AbortSignal;
     cache?: 'no-store';
-  }
+  },
 ) => Promise<FetchResponse>;
 
 export interface WalkingRouterOptions {
@@ -32,6 +33,7 @@ export interface WalkingRouterOptions {
   timeoutMs?: number;
   cacheTtlMs?: number;
   maxConcurrency?: number;
+  local?: typeof localFootpath;
 }
 
 interface CacheEntry {
@@ -121,6 +123,7 @@ export function createWalkingRouter(options: WalkingRouterOptions = {}) {
   const cache = new Map<string, CacheEntry>();
   const pending = new Map<string, Promise<WalkingRoute>>();
   let active = 0;
+  let retryRemoteAfter = 0;
   const waiting: Array<() => void> = [];
 
   const runLimited = async <T>(task: () => Promise<T>): Promise<T> => {
@@ -137,7 +140,7 @@ export function createWalkingRouter(options: WalkingRouterOptions = {}) {
   };
 
   const fetchRoute = async (from: Coordinate, to: Coordinate): Promise<WalkingRoute> => {
-    if (!fetchImpl) return conservativeWalkingRoute(from, to);
+    if (!fetchImpl || (options.local && now() < retryRemoteAfter)) return conservativeWalkingRoute(from, to);
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -172,6 +175,8 @@ export function createWalkingRouter(options: WalkingRouterOptions = {}) {
       if (!response.ok) throw new Error(`Pedestrian route failed: ${response.status}`);
       return parseWalkingResponse(await response.json(), from, to);
     } catch {
+      // Avoid serial timeouts for every interchange during a service outage.
+      if (options.local) retryRemoteAfter = now() + 30_000;
       return conservativeWalkingRoute(from, to);
     } finally {
       if (timer) clearTimeout(timer);
@@ -179,27 +184,41 @@ export function createWalkingRouter(options: WalkingRouterOptions = {}) {
   };
 
   return {
-    async route(from: Coordinate, to: Coordinate): Promise<WalkingRoute> {
+    async route(from: Coordinate, to: Coordinate, atMs = now()): Promise<WalkingRoute> {
       if (haversineMeters(from.lat, from.lng, to.lat, to.lng) < 0.5) {
         return { meters: 0, minutes: 0, source: 'routed', geometry: [from, to] };
       }
-      const key = keyFor(from, to);
+      const key = keyFor(from, to) + (options.local ? ':' + Math.floor(atMs / 60000) : '');
       const cached = cache.get(key);
       if (cached && cached.expiresAt > now()) return cached.value;
       const shared = pending.get(key);
       if (shared) return shared;
-      const request = runLimited(() => fetchRoute(from, to)).then(value => {
-        const ttl = value.source === 'routed' ? cacheTtlMs : Math.min(cacheTtlMs, 30_000);
-        cache.set(key, { value, expiresAt: now() + ttl });
-        return value;
-      }).finally(() => pending.delete(key));
+      const request = runLimited(async () => {
+        if (options.local) {
+          try {
+            const walk = await options.local(from, to, atMs);
+            if (walk) return walk;
+          } catch {
+            /* A missing tile or unsupported browser can still use the remote service. */
+          }
+        }
+        return fetchRoute(from, to);
+      })
+        .then((value) => {
+          const ttl = value.source === 'routed' ? cacheTtlMs : Math.min(cacheTtlMs, 30_000);
+          cache.set(key, { value, expiresAt: now() + ttl });
+          if (cache.size > 400) cache.delete(cache.keys().next().value!);
+          return value;
+        })
+        .finally(() => pending.delete(key));
       pending.set(key, request);
       return request;
     },
     clear() {
+      retryRemoteAfter = 0;
       cache.clear();
     },
   };
 }
 
-export const walkingRouter = createWalkingRouter();
+export const walkingRouter = createWalkingRouter({ local: localFootpath, timeoutMs: 2400 });

@@ -88,9 +88,9 @@ npm run build:journey-index
 npm run verify:journey-index
 ```
 
-The importer writes `mtr_positions.json`, `mtr_exits.json`, `places.json` and `bus_times.json` in `src/data/`. MTR locations are matched by station name. For green minibuses the importer requires matching TD route IDs and the full ordered stop ID list, including repeat visits. Citybus and KMB trips must agree on operator and route code, have both termini within 160 metres and match at least 82% of the longer ordered stop list. The build compares the operator stop ID sequence with the one saved at import. A changed sequence falls back to distance-based estimates.
+The importer writes `mtr_positions.json`, `mtr_exits.json`, `places.json` and `bus_times.json` in `src/data/`. MTR locations are matched by station name. For green minibuses the importer requires matching TD route IDs and the full ordered stop ID list, including repeat visits. Bus trips use operator, route number and an ordered alignment of stops. KMB also requires both termini within 160 metres and at least 82% coverage. Citybus patterns may omit stops on a merged stop list, or the operator may split a continuous loop into two directions. In that case a matched section must be anchored at a trip end. The shorter list must have 90% coverage if overall coverage is between 60% and 82%. Split times are interpolated. A fingerprint guards against applying the old timing after changes to operator stop IDs.
 
-The planner scales estimated segments to each matched trip's median end-to-end time. Weekly service windows use Hong Kong time and combine departures up to one hour apart. They exclude many out-of-hours trips but cannot account for individual cancellations, public holiday exceptions or temporary diversions.
+The planner preserves frequency bands, single departures, weekday masks, previous-day service past midnight and pattern-specific skipped Citybus stops. Urban approaches, express sections and dwell time get separate weights. KMB and Citybus times are distributed over the published duration. Minibus estimates allow a slower urban trip than the published duration when a matching road profile exists. Service windows and travel times are estimates and do not include temporary diversions or holiday exceptions.
 
 The website loads `stations.json` on search and reuses it with `services.json` for route lookup and planning. Publish the entire generated directory together so both files have the same generation timestamp.
 
@@ -99,6 +99,24 @@ The website loads `stations.json` on search and reuses it with `services.json` f
 An optional third argument to `scripts/import-public-data.py` is a folder of [MTR service hours pages](https://www.mtr.com.hk/en/customer/services/service_hours_search.php?query_type=search&station=11) saved as `<station ID>.html` for each distinct station in `mtr_stations.json`. Use the shared Tung Chung Line station IDs for Hong Kong, Kowloon and Tsing Yi. Omit the argument to retain the existing `mtr_hours.json`. The importer checks the station IDs. The index uses departures to downstream termini, with after-midnight times carried into the next day. Adjacent times use the median difference between last trains for a common destination where available.
 
 GMB time windows include a fourth value when a headway is published. The planner estimates half that interval when there is no reachable live departure. Rail entrances come from numbered MTA entries in iGeoCom. A street walk is routed to an entrance before adding an estimated station walk. The entrance is a routing suggestion, not an accessibility guarantee.
+
+### Street routing, road lengths and surface rail
+
+Data and intellectual property © The Government of the Hong Kong Special Administrative Region and the relevant organisations. Source: CSDI Portal, Lands Department and Transport Department. Use the [3D Pedestrian Network](https://portal.csdi.gov.hk/csdi-webpage/dataset/landsd_rcd_1637222018065_52265) File Geodatabase, [green minibus route lines](https://portal.csdi.gov.hk/geoportal/?datasetId=td_rcd_1697082463580_57453) GeoJSON and [franchised bus route lines](https://portal.csdi.gov.hk/geoportal/?datasetId=td_rcd_1638844988873_41214) File Geodatabase. Extract the two geodatabases first.
+
+Use Python with numpy, pyogrio, pyproj and shapely 2. The deployment workflow uses the generated assets without a GIS runtime.
+
+```bash
+python3 scripts/build-footpaths.py /path/to/3DPN_P2.gdb
+python3 scripts/import-public-data.py --roads /path/to/gtfs.zip /path/to/GMB_ROUTE_LINE.geojson /path/to/FB_ROUTE.gdb
+python3 scripts/import-surface-rail.py /path/to/iGeoCom.zip /path/to/light_rail_routes_and_stops.csv /path/to/gtfs.zip
+npm run verify
+npm run build:web
+```
+
+Commit the compressed files in `public/data/footpaths`, `src/data/surface_rail.json` and `src/data/bus_times.json` together with any refreshed topology. Change the tile version in `footpaths.ts` for a new pedestrian dataset. Review superseded tiles when the area changes. The importer keeps coordinate height in junction IDs, direction, access windows and intermediate bends. The browser loads only the neighbourhoods needed for each walk.
+
+The [MTR light rail CSV](https://opendata.mtr.com.hk/data/light_rail_routes_and_stops.csv) supplies the ordered stops. Review the [published service intervals](https://www.mtr.com.hk/en/customer/services/train_service_index.html) against the midpoint values in the importer on each refresh. The light rail operating window is approximate. Peak Tram stops, times and frequency come from the Transport Department GTFS. Both use estimated waits.
 
 ## Update cadence
 

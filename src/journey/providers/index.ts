@@ -17,6 +17,9 @@ export function getProvider(providerId: ProviderId): Promise<TransitProvider> {
         return import('./ctb').then((module) => module.ctbProvider);
       case 'GMB':
         return import('./gmb').then((module) => module.gmbProvider);
+      case 'LRT':
+      case 'PTRAM':
+        return import('./surfaceRail').then((module) => module.surfaceRail(providerId));
       case 'MTR':
         return import('./mtr').then((module) => module.mtrProvider);
     }

@@ -22,6 +22,8 @@ const DEFAULT_WAIT_MINUTES: Record<ProviderId, number> = {
   CTB: 8,
   GMB: 10,
   MTR: 4,
+  LRT: 5,
+  PTRAM: 8,
 };
 
 interface LightweightEtaRow {
@@ -39,6 +41,7 @@ export interface ProgressiveJourneySession {
 }
 
 export interface ProgressivePlannerDeps {
+  via?:string[];
   departureMs?: number;
   loadIndex?: () => Promise<JourneyIndexBundle>;
   planFast?: (
@@ -148,9 +151,9 @@ export function createProductionRefinementDeps(
   const departures = createRequestCache({ now });
   const routeWalking: RefineJourneyDependencies['routeWalking'] =
     overrides.routeWalking ||
-    (async (from, to) => {
+    (async (from, to, atMs) => {
       const { walkingRouter } = await import('../walking/walkingRouter');
-      return walkingRouter.route(from, to);
+      return walkingRouter.route(from, to, atMs ?? now());
     });
 
   const fetchDeparture: RefineJourneyDependencies['fetchDeparture'] = async (
@@ -219,11 +222,12 @@ export function createProgressiveJourneySession(
 ): ProgressiveJourneySession {
   const loadIndex = deps.loadIndex || (() => loadTransitNetwork());
   const planFast = deps.planFast || ((index, origin, destination, choice) =>
-    planFastJourney(index, origin, destination, choice, { nowMs: deps.departureMs }));
+    planFastJourney(index, origin, destination, choice, { nowMs: deps.departureMs, via:deps.via }));
   const refine = deps.refine || refineJourneyOptions;
   const refinementDeps = {
-    ...(deps.refinementDeps || createProductionRefinementDeps()),
+    ...(deps.refinementDeps || createProductionRefinementDeps({now:()=>deps.departureMs??Date.now()})),
     ...(deps.departureMs != null && { now: () => deps.departureMs!, scheduled: true }),
+    ...(deps.via && {via:deps.via}),
     ...(deps.onUpdate && { onUpdate: deps.onUpdate }),
     ...(deps.isActive && { isActive: deps.isActive }),
   };

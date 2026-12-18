@@ -18,7 +18,7 @@ import {
 } from '@/src/journey/search/routeDetails';
 import { COLORS } from '@/src/utils/constants';
 
-const providerIds: ProviderId[] = ['KMB', 'CTB', 'GMB', 'MTR'];
+const providerIds: ProviderId[] = ['KMB', 'CTB', 'GMB', 'MTR', 'LRT', 'PTRAM'];
 
 function isProviderId(value: string | undefined): value is ProviderId {
   return Boolean(value && providerIds.includes(value as ProviderId));

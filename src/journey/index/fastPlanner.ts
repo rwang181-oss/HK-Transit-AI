@@ -1,4 +1,4 @@
-import { expectedWait, rideLeg, rideServiceSequence, runsNear } from './itinerary';
+import { expectedWait, matchesLines, rideLeg, rideServiceSequence, runsNear } from './itinerary';
 import { priceJourney } from './timing';
 import { stationLinks } from './pedestrian';
 import type { JourneyPolicy } from '@/src/journey/model/types';
@@ -39,6 +39,7 @@ interface Candidate {
   legs: IndexedJourneyLeg[];
   routeKeys: string[];
   rideMinutes: number;
+  transferMeters?: number;
   walkToMeters: number;
   walkFromMeters: number;
 }
@@ -58,7 +59,7 @@ function nearbyHubs(
   index: JourneyIndexBundle,
   point: JourneyPoint,
   limit: number,
-  stats: FastPlannerStats
+  stats: FastPlannerStats,
 ): NearbyHub[] {
   const { x, y } = cellCoordinates(point);
   const ids = new Set<string>();
@@ -105,7 +106,7 @@ function nearbyHubs(
   return selected.sort(
     (a, b) =>
       Number(b.hub.members.some((m) => m.provider === 'MTR')) -
-        Number(a.hub.members.some((m) => m.provider === 'MTR')) || a.straightMeters - b.straightMeters
+        Number(a.hub.members.some((m) => m.provider === 'MTR')) || a.straightMeters - b.straightMeters,
   );
 }
 
@@ -134,7 +135,7 @@ function destinationServices(items: NearbyHub[]): Map<string, DestinationService
 
 function findDestinationAfter(
   values: DestinationService[] | undefined,
-  afterSeq: number
+  afterSeq: number,
 ): DestinationService | null {
   if (!values) return null;
   let best: DestinationService | null = null;
@@ -154,10 +155,12 @@ function pushCandidate(output: Map<string, Candidate>, candidate: Candidate): vo
   const previous = output.get(key);
   const rough =
     candidate.rideMinutes +
+    (candidate.transferMeters || 0) / WALK_METERS_PER_MINUTE +
     candidate.walkToMeters / WALK_METERS_PER_MINUTE +
     candidate.walkFromMeters / WALK_METERS_PER_MINUTE;
   const previousRough = previous
     ? previous.rideMinutes +
+      (previous.transferMeters || 0) / WALK_METERS_PER_MINUTE +
       previous.walkToMeters / WALK_METERS_PER_MINUTE +
       previous.walkFromMeters / WALK_METERS_PER_MINUTE
     : Infinity;
@@ -169,13 +172,12 @@ function buildDirectCandidates(
   boardHubs: NearbyHub[],
   destinationByRoute: Map<string, DestinationService[]>,
   output: Map<string, Candidate>,
-  nowMs: number
+  nowMs: number,
 ): void {
   for (const board of boardHubs) {
     for (const service of board.hub.services) {
       const route = index.routes[service.routeKey];
-      const boardMs =
-        nowMs + ((board.straightMeters * WALK_ROUTE_FACTOR) / WALK_METERS_PER_MINUTE) * 60_000;
+      const boardMs = nowMs + ((board.straightMeters * WALK_ROUTE_FACTOR) / WALK_METERS_PER_MINUTE) * 60_000;
       if (!route || !runsNear(route, service.seq, boardMs)) continue;
       const destination = findDestinationAfter(destinationByRoute.get(service.routeKey), service.seq);
       if (!destination || destination.hub.id === board.hub.id) continue;
@@ -201,7 +203,7 @@ function buildOneTransferCandidates(
   output: Map<string, Candidate>,
   stats: FastPlannerStats,
   maxTransferExpansions: number,
-  nowMs: number
+  nowMs: number,
 ): void {
   // A terminus can be a useful interchange even if no other route shares
   // its pole. Find rail feeders in both directions before busy same-stop pairs.
@@ -209,7 +211,7 @@ function buildOneTransferCandidates(
   const connected = new Map<string, IndexedHub[]>();
   for (const [id, hubs] of nearbyRail) {
     const useful = hubs.filter((hub) =>
-      hub.services.some((service) => destinationByRoute.has(service.routeKey))
+      hub.services.some((service) => destinationByRoute.has(service.routeKey)),
     );
     if (useful.length) connected.set(id, useful);
   }
@@ -244,7 +246,11 @@ function buildOneTransferCandidates(
               const dest = findDestinationAfter(destinationByRoute.get(second.routeKey), second.seq);
               if (!dest || [id, departing.id, board.hub.id].includes(dest.hub.id)) continue;
               const next = index.routes[second.routeKey];
-              if (!next || (next.provider === firstRoute.provider && next.route === firstRoute.route))
+              if (
+                !next ||
+                (next.provider === firstRoute.provider &&
+                  next.route.split('~')[0] === firstRoute.route.split('~')[0])
+              )
                 continue;
               const firstMin = rideMinutes(firstRoute, firstService.seq, seq);
               const secondMin = rideMinutes(next, second.seq, dest.seq);
@@ -258,6 +264,9 @@ function buildOneTransferCandidates(
                 alightHub: dest.hub,
                 routeKeys: [firstService.routeKey, second.routeKey],
                 rideMinutes: firstMin + secondMin,
+                transferMeters:
+                  haversineMeters(arriving.lat, arriving.lng, departing.lat, departing.lng) *
+                  WALK_ROUTE_FACTOR,
                 walkToMeters: board.straightMeters * WALK_ROUTE_FACTOR,
                 walkFromMeters: dest.straightMeters * WALK_ROUTE_FACTOR,
                 legs: [
@@ -305,15 +314,12 @@ export function planFastJourney(
   from: JourneyPoint,
   to: JourneyPoint,
   policy: JourneyPolicy,
-  options: FastPlannerOptions = {}
+  options: FastPlannerOptions = {},
 ): IndexedJourneyOption[] {
   if (!validCoordinate(from) || !validCoordinate(to)) return [];
   const maxResults = Math.max(1, options.maxResults ?? DEFAULT_MAX_RESULTS);
   const maxHubCandidates = Math.max(1, options.maxHubCandidates ?? DEFAULT_MAX_HUB_CANDIDATES);
-  const maxTransferExpansions = Math.max(
-    0,
-    options.maxTransferExpansions ?? DEFAULT_MAX_TRANSFER_EXPANSIONS
-  );
+  const maxTransferExpansions = Math.max(0, options.maxTransferExpansions ?? DEFAULT_MAX_TRANSFER_EXPANSIONS);
   const stats: FastPlannerStats = { nearbyHubChecks: 0, transferExpansions: 0 };
 
   const boardHubs = nearbyHubs(index, from, maxHubCandidates, stats);
@@ -330,10 +336,11 @@ export function planFastJourney(
     candidates,
     stats,
     maxTransferExpansions,
-    nowMs
+    nowMs,
   );
 
   const converted = [...candidates.values()]
+    .filter((row) => matchesLines(row.legs, options.via))
     .map((candidate) => priceJourney(index, from, to, candidate.legs, nowMs))
     .filter((option): option is IndexedJourneyOption => !!option);
   options.onStats?.({ ...stats });

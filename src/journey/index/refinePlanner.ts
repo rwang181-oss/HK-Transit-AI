@@ -1,7 +1,8 @@
-import { expectedWait, rideLeg, rideServiceSequence, runsNear } from './itinerary';
-import { priceJourney, interchangeWalk } from './timing';
+import { expectedWait, matchesLines, rideLeg, runsNear } from './itinerary';
+import { priceJourney, interchangeWalk, serviceFor } from './timing';
 import { planFastJourney } from './fastPlanner';
-import { routeWalk } from './pedestrian';
+import { connectingJourneys } from './connections';
+import { routeWalk, endpointWalk } from './pedestrian';
 import type { ProviderId } from '../providers/types';
 import type { JourneyPolicy } from '@/src/journey/model/types';
 import { haversineMeters } from '../graph/travelTime';
@@ -14,6 +15,7 @@ import type {
   IndexedRoute,
   JourneyIndexBundle,
   JourneyPoint,
+  JourneyWalk,
 } from './types';
 
 const CELL_DEGREES = 0.01;
@@ -25,7 +27,8 @@ const WALK_FACTOR = 1.35;
 const WALK_METERS_PER_MINUTE = 70;
 const TRANSFER_WAIT_MINUTES = 4;
 const ENRICH_CONCURRENCY = 4;
-const POOL_LIMITS = { direct: 8, one: 8, two: 4 };
+const MAX_CANDIDATES = 18;
+const MAX_LIVE_REQUESTS = 8;
 
 export interface RefinementWalkingRoute {
   meters: number;
@@ -42,9 +45,10 @@ export interface RefinementDepartureEstimate {
 }
 
 export interface RefineJourneyDependencies {
+  via?: string[];
   now?: () => number;
   scheduled?: boolean;
-  routeWalking: (from: JourneyPoint, to: JourneyPoint) => Promise<RefinementWalkingRoute>;
+  routeWalking: (from: JourneyPoint, to: JourneyPoint, atMs?: number) => Promise<RefinementWalkingRoute>;
   fetchDeparture: (
     provider: ProviderId,
     route: string,
@@ -52,7 +56,7 @@ export interface RefineJourneyDependencies {
     stopId: string,
     walkMinutes: number,
     variant?: string,
-    stopSeq?: number
+    stopSeq?: number,
   ) => Promise<RefinementDepartureEstimate>;
   yieldToBrowser?: () => Promise<void>;
   onUpdate?: (option: IndexedJourneyOption) => void;
@@ -84,7 +88,7 @@ function validCoordinates(value: { lat: number; lng: number }): boolean {
   return Number.isFinite(value.lat) && Number.isFinite(value.lng) && value.lat !== 0 && value.lng !== 0;
 }
 
-function nearby(index: JourneyIndexBundle, point: JourneyPoint): NearbyHub[] {
+function nearby(index: JourneyIndexBundle, point: JourneyPoint, limit = MAX_NEARBY_HUBS): NearbyHub[] {
   const gx = Math.floor(point.lng / CELL_DEGREES);
   const gy = Math.floor(point.lat / CELL_DEGREES);
   const ids = new Set<string>();
@@ -102,9 +106,7 @@ function nearby(index: JourneyIndexBundle, point: JourneyPoint): NearbyHub[] {
     }))
     .filter((item) => item.straightMeters <= MAX_WALK_METERS)
     .sort((a, b) => a.straightMeters - b.straightMeters)
-    .filter(
-      (item, i) => i < MAX_NEARBY_HUBS || item.hub.members.some((member) => member.provider === 'MTR')
-    );
+    .filter((item, i) => i < limit || item.hub.members.some((member) => member.provider === 'MTR'));
 }
 
 function destinationServices(items: NearbyHub[]): Map<string, DestinationService[]> {
@@ -121,10 +123,7 @@ function destinationServices(items: NearbyHub[]): Map<string, DestinationService
   return output;
 }
 
-function destinationAfter(
-  values: DestinationService[] | undefined,
-  seq: number
-): DestinationService | null {
+function destinationAfter(values: DestinationService[] | undefined, seq: number): DestinationService | null {
   if (!values) return null;
   let best: DestinationService | null = null;
   for (const value of values) {
@@ -141,42 +140,97 @@ function routeMinutes(route: IndexedRoute, fromSeq: number, toSeq: number): numb
   return Number.isFinite(from) && Number.isFinite(to) && to >= from ? Math.max(1, to - from) : Infinity;
 }
 
-function serviceSignature(option: IndexedJourneyOption): string {
-  return rideServiceSequence(option.itinerary.legs);
+function lines(option: IndexedJourneyOption) {
+  return option.itinerary.legs
+    .filter((l) => l.kind === 'ride')
+    .map((l) => l.provider + ':' + l.route.split('~')[0]);
 }
 
-function optionSignature(option: IndexedJourneyOption): string {
-  return `${serviceSignature(option)}|${option.boardHub.id}|${option.alightHub.id}`;
-}
-
-function retainPools(options: IndexedJourneyOption[]): IndexedJourneyOption[] {
-  const best = new Map<string, IndexedJourneyOption>();
-  for (const option of options) {
-    if (option.itinerary.transfers > 2) continue;
-    const signature = optionSignature(option);
-    const previous = best.get(signature);
-    if (!previous || option.totalMinutes < previous.totalMinutes) best.set(signature, option);
+// Keep competitive alternatives across transport modes before filling the
+// remaining slots. Distinct poles and timetable variants of the same public
+// service are compared again after the real walks have been routed.
+function shortlist(initial: IndexedJourneyOption[], options: IndexedJourneyOption[], policy: JourneyPolicy) {
+  const ranked = applyJourneyPolicy(options, policy).filter((o) => {
+    const route = lines(o);
+    return new Set(route).size === route.length;
+  });
+  const best = Math.min(...ranked.map((o) => o.totalMinutes));
+  const candidates: IndexedJourneyOption[] = [];
+  const sequences = new Set<string>();
+  function add(row: IndexedJourneyOption) {
+    const key = lines(row).join('>');
+    if (!sequences.has(key) && candidates.length < MAX_CANDIDATES) {
+      sequences.add(key);
+      candidates.push(row);
+    }
   }
-  const values = [...best.values()].sort((a, b) => a.totalMinutes - b.totalMinutes);
-  const take = (transfers: number, limit: number) => {
-    const selected: IndexedJourneyOption[] = [];
-    const sequences = new Set<string>();
-    for (const option of values) {
-      if (selected.length >= limit) break;
-      if (option.itinerary.transfers !== transfers) continue;
-      const sequence = serviceSignature(option);
-      if (sequences.has(sequence)) continue;
-      selected.push(option);
-      sequences.add(sequence);
+  for (const row of initial) add(row);
+  const two = ranked.find((o) => o.itinerary.transfers === 2 && o.totalMinutes <= best + 22);
+  if (two) add(two);
+  // A low-walking interchange is often the better choice even when
+  // another pair of minibuses has a slightly earlier arrival.
+  const feasible = ranked.filter((o) => o.totalMinutes <= best + 20);
+  const minimal = feasible
+    .filter(
+      (o) =>
+        o.itinerary.transfers === 1 &&
+        o.itinerary.legs.filter((l) => l.kind === 'ride').every((l) => l.provider === 'GMB'),
+    )
+    .sort((a, b) => a.walkingMeters - b.walkingMeters);
+  if (minimal[0]) add(minimal[0]);
+  const directMinibuses = new Set<string>();
+  for (const row of ranked) {
+    if (row.itinerary.isDirect && row.boardProvider === 'GMB' && row.totalMinutes <= best + 30) {
+      add(row);
+      directMinibuses.add(lines(row)[0]);
+      if (directMinibuses.size === 8) break;
     }
-    for (const option of values) {
-      if (selected.length >= limit) break;
-      if (option.itinerary.transfers !== transfers || selected.includes(option)) continue;
-      selected.push(option);
+  }
+  const groups = new Set<string>();
+  for (const row of ranked) {
+    if (row.totalMinutes > best + 28) continue;
+    const group = row.itinerary.legs
+      .filter((l) => l.kind === 'ride')
+      .map((l) => l.provider)
+      .join('>');
+    if (groups.has(group)) continue;
+    groups.add(group);
+    if (!row.itinerary.transfers || group.includes('GMB') || group.split('>').every((p) => p === 'MTR'))
+      add(row);
+  }
+  for (const row of ranked.filter((o) => o.itinerary.isDirect).slice(0, 6)) add(row);
+  const feeders = feasible.filter(
+    (o) =>
+      o.itinerary.transfers === 1 &&
+      o.itinerary.legs.some((l) => l.provider === 'GMB') &&
+      o.itinerary.legs.some((l) => l.kind === 'ride' && l.provider === 'MTR'),
+  );
+  for (const row of feeders.slice(0, 4)) add(row);
+  const trainEntries = new Set<string>();
+  for (const row of feasible) {
+    const rides = row.itinerary.legs.filter((l) => l.kind === 'ride');
+    if (
+      rides.length !== 3 ||
+      rides[0].provider !== 'GMB' ||
+      rides[1].provider !== 'MTR' ||
+      rides[2].provider !== 'MTR'
+    )
+      continue;
+    if (!trainEntries.has(rides[1].fromHubId)) {
+      trainEntries.add(rides[1].fromHubId);
+      add(row);
     }
-    return selected;
-  };
-  return [...take(0, POOL_LIMITS.direct), ...take(1, POOL_LIMITS.one), ...take(2, POOL_LIMITS.two)];
+    if (trainEntries.size === 3) break;
+  }
+  const boarding = new Set(candidates.map((o) => lines(o)[0]));
+  for (const row of ranked) {
+    const first = lines(row)[0];
+    if (boarding.has(first)) continue;
+    boarding.add(first);
+    add(row);
+  }
+  for (const row of ranked) add(row);
+  return candidates;
 }
 
 async function discoverIndexedCandidates(
@@ -184,7 +238,7 @@ async function discoverIndexedCandidates(
   from: JourneyPoint,
   to: JourneyPoint,
   yieldToBrowser: () => Promise<void>,
-  nowMs: number
+  nowMs: number,
 ): Promise<IndexedJourneyOption[]> {
   const boardHubs = nearby(index, from);
   const destinations = destinationServices(nearby(index, to));
@@ -244,7 +298,7 @@ async function discoverIndexedCandidates(
               ...state.legs,
               rideLeg(route, fromHub, destination.hub, minutes, state.currentSeq, destination.seq),
             ],
-            nowMs
+            nowMs,
           );
           if (trip) output.push(trip);
         }
@@ -278,7 +332,7 @@ async function discoverIndexedCandidates(
           expectedWait(
             index.routes[state.routeKeys[0]],
             state.legs[0]?.fromSeq ?? state.currentSeq,
-            nowMs + access * 60_000
+            nowMs + access * 60_000,
           ) +
           state.rideMinutes +
           segmentMinutes +
@@ -309,35 +363,119 @@ async function refineOne(
   from: JourneyPoint,
   to: JourneyPoint,
   deps: RefineJourneyDependencies,
-  nowMs: number
+  nowMs: number,
 ): Promise<IndexedJourneyOption | null> {
   const rides = option.itinerary.legs.filter((l) => l.kind === 'ride');
-  const [access, egress, ...transfers] = await Promise.all([
-    routeWalk(from, option.boardHub, deps.routeWalking),
-    routeWalk(option.alightHub, to, deps.routeWalking),
+  const previousRides = rides.slice();
+  const afterRide = (i: number) => {
+    let elapsed = option.walkToStationMin;
+    for (const leg of option.itinerary.legs) {
+      elapsed += (leg.waitMinutes || 0) + leg.minutes;
+      if (leg === previousRides[i]) break;
+    }
+    return nowMs + elapsed * 60_000;
+  };
+  let [access, egress, ...transfers] = await Promise.all([
+    endpointWalk(index, from, option.boardHub, false, deps.routeWalking, nowMs),
+    endpointWalk(index, to, option.alightHub, true, deps.routeWalking, afterRide(rides.length - 1)),
     ...rides.slice(1).map((ride, i) => {
       const previous = rides[i];
       if (previous.toHubId === ride.fromHubId) return interchangeWalk(index, previous, ride);
       return routeWalk(
         index.hubById.get(previous.toHubId)!,
         index.hubById.get(ride.fromHubId)!,
-        deps.routeWalking
+        deps.routeWalking,
+        afterRide(i),
       );
     }),
   ]);
   if (deps.isActive?.() === false) return option;
+  if (
+    transfers.some(
+      (walk, i) => walk.meters > 450 && rides[i].provider !== 'MTR' && rides[i + 1].provider !== 'MTR',
+    )
+  )
+    return null;
+  // When a hill, fence or flyover separates the closest pole, compare
+  // real walks to other stops on this service before requesting its ETA.
+  async function improve(alighting: boolean, walk: JourneyWalk) {
+    const i = alighting ? rides.length - 1 : 0;
+    const ride = rides[i],
+      route = serviceFor(index, ride);
+    const point = alighting ? to : from;
+    const seq = alighting ? ride.toSeq! : ride.fromSeq!;
+    const gap = (hub: IndexedHub) => haversineMeters(hub.lat, hub.lng, point.lat, point.lng);
+    if (
+      route.provider === 'MTR' ||
+      walk.meters < 270 ||
+      walk.meters < gap(index.hubById.get(route.hubs[seq])!) * 1.6 + 65
+    )
+      return walk;
+    const nearby = route.hubs
+      .map((id, pos) => ({ hub: index.hubById.get(id)!, pos }))
+      .filter(
+        ({ hub, pos }) =>
+          hub &&
+          pos !== seq &&
+          (alighting ? pos > ride.fromSeq! : pos < ride.toSeq!) &&
+          gap(hub) < Math.min(800, walk.meters * 0.85),
+      )
+      .sort((a, b) => gap(a.hub) - gap(b.hub));
+    let chosen = ride;
+    for (const { hub, pos } of nearby.slice(0, 2)) {
+      const start = alighting ? ride.fromSeq! : pos,
+        end = alighting ? pos : ride.toSeq!;
+      const minutes = routeMinutes(route, start, end);
+      if (minutes > chosen.minutes + walk.minutes) continue;
+      const proposal = await endpointWalk(
+        index,
+        point,
+        hub,
+        alighting,
+        deps.routeWalking,
+        alighting ? afterRide(i) : nowMs,
+      );
+      const boarding = alighting ? afterRide(i) - ride.minutes * 60000 : nowMs + proposal.minutes * 60000;
+      if (
+        proposal.source !== 'routed' ||
+        !runsNear(route, start, boarding, end) ||
+        proposal.minutes >= walk.minutes ||
+        minutes + proposal.minutes >= chosen.minutes + walk.minutes
+      )
+        continue;
+      chosen = rideLeg(
+        route,
+        index.hubById.get(route.hubs[start])!,
+        index.hubById.get(route.hubs[end])!,
+        minutes,
+        start,
+        end,
+      );
+      walk = proposal;
+    }
+    rides[i] = chosen;
+    return walk;
+  }
+  access = await improve(false, access);
+  egress = await improve(true, egress);
+  if (rides.some((r, i) => r !== previousRides[i])) {
+    const changed = priceJourney(index, from, to, rides, nowMs, { access, egress, transfers });
+    if (!changed) return null;
+    option = changed;
+  }
   let departure: RefinementDepartureEstimate | undefined;
   try {
     const first = rides[0];
-    if (!deps.scheduled) departure = await deps.fetchDeparture(
-      first.provider,
-      first.route,
-      first.bound,
-      option.boardStopId,
-      access.minutes,
-      first.routeVariant,
-      first.provider === 'GMB' && first.fromSeq != null ? first.fromSeq + 1 : undefined
-    );
+    if (!deps.scheduled && first.provider !== 'LRT' && first.provider !== 'PTRAM')
+      departure = await deps.fetchDeparture(
+        first.provider,
+        first.route,
+        first.bound,
+        option.boardStopId,
+        access.minutes,
+        first.routeVariant,
+        first.provider === 'GMB' && first.fromSeq != null ? first.fromSeq + 1 : undefined,
+      );
   } catch {
     // The timetable still works without live arrivals.
   }
@@ -350,7 +488,7 @@ export async function refineJourneyOptions(
   from: JourneyPoint,
   to: JourneyPoint,
   policy: JourneyPolicy,
-  deps: RefineJourneyDependencies
+  deps: RefineJourneyDependencies,
 ): Promise<IndexedJourneyOption[]> {
   if (deps.isActive?.() === false) return [];
   const yieldToBrowser =
@@ -361,54 +499,41 @@ export async function refineJourneyOptions(
       ? initial[0].arrivalWindow.estimatedArrivalMs - initial[0].totalMinutes * 60_000
       : Date.now());
   const discovered = await discoverIndexedCandidates(index, from, to, yieldToBrowser, nowMs);
-  // Revisit the larger feeder pool after first paint. Give distinct services a
-  // turn before checking different boarding stops on the same service.
+  if (deps.isActive?.() === false) return [];
   const nearbyTransfers = planFastJourney(index, from, to, policy, {
     nowMs,
-    maxResults: 12,
-    maxTransferExpansions: 1000,
+    via: deps.via,
+    maxResults: 100,
+    maxHubCandidates: Infinity,
+    maxTransferExpansions: 1200,
   });
-  const retained = retainPools([...initial, ...nearbyTransfers, ...discovered]);
-  const visible = new Set(initial.map(optionSignature));
-  const alternatives = applyJourneyPolicy(
-    retained.filter((row) => !visible.has(optionSignature(row))),
-    policy
+  await yieldToBrowser();
+  const connections = connectingJourneys(
+    index,
+    from,
+    to,
+    nearby(index, from, Infinity),
+    nearby(index, to, Infinity),
+    nowMs,
+    deps.via,
   );
-  const sequences = new Set(initial.map(serviceSignature));
-  const candidates = [...initial];
-  // Include a competitive minibus connection when several near-identical
-  // bus services otherwise occupy all visible positions.
-  const before = Math.min(...[...initial, ...alternatives].map((o) => o.totalMinutes));
-  const minibus = alternatives.find(
-    (o) =>
-      o.totalMinutes <= before + 12 &&
-      o.itinerary.legs.some((leg) => leg.provider === 'GMB') &&
-      !sequences.has(serviceSignature(o))
+  const candidates = shortlist(
+    initial,
+    [...initial, ...nearbyTransfers, ...discovered, ...connections].filter((o) =>
+      matchesLines(o.itinerary.legs, deps.via),
+    ),
+    policy,
   );
-  if (minibus && !initial.some((o) => o.itinerary.legs.some((l) => l.provider === 'GMB'))) {
-    candidates.push(minibus);
-    sequences.add(serviceSignature(minibus));
-  }
-  const otherBoardings: IndexedJourneyOption[] = [];
-  const lines = new Set(candidates.map((o) => o.boardProvider + ':' + o.boardRoute));
-  for (const row of alternatives) {
-    const key = serviceSignature(row);
-    if (!sequences.has(key)) {
-      const line = row.boardProvider + ':' + row.boardRoute;
-      if (lines.has(line)) otherBoardings.push(row);
-      else candidates.push(row);
-      lines.add(line);
-      sequences.add(key);
-    }
-  }
-  candidates.push(...otherBoardings);
-  // Reserve one position for a competitive two-change service before the
-  // request limit is exhausted by similar one-change options.
-  const extra = candidates.findIndex(o=>o.itinerary.transfers===2 && o.totalMinutes<=before+12);
-  if (extra >= 8) candidates.splice(7,0,...candidates.splice(extra,1));
-  const enriched = await mapWithConcurrency(candidates.slice(0, 8), ENRICH_CONCURRENCY, async (option) => {
+  const enriched = await mapWithConcurrency(candidates, ENRICH_CONCURRENCY, async (option, i) => {
     if (deps.isActive?.() === false) return option;
-    const result = await refineOne(index, option, from, to, deps, nowMs);
+    const result = await refineOne(
+      index,
+      option,
+      from,
+      to,
+      i < MAX_LIVE_REQUESTS ? deps : { ...deps, scheduled: true },
+      nowMs,
+    );
     if (result && deps.isActive?.() !== false) deps.onUpdate?.(result);
     return result;
   });

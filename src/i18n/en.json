@@ -215,7 +215,9 @@
     "KMB": "KMB",
     "CTB": "Citybus",
     "GMB": "Green Minibus",
-    "MTR": "MTR"
+    "MTR": "MTR",
+    "LRT": "Light Rail",
+    "PTRAM": "Peak Tram"
   },
   "common": {
     "retry": "Retry",

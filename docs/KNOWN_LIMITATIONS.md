@@ -2,16 +2,19 @@
 
 ## Routing
 
-- Walking sections use the pedestrian routing service when available. A distance-based estimate is shown while waiting or offline.
+- Walking uses local sections of the Lands Department 3D pedestrian network where available. Temporary closures, queues and the path between a building pin and its nearest mapped path may differ on site. A remote walking service and then a labelled distance estimate cover unavailable paths.
+- A selected MTR station as a street destination ends at an entrance. Boarding a train adds a station allowance. Indoor routes and transfers remain estimates.
 - Map polylines connect journey waypoints and are not turn-by-turn paths.
 - Bus and minibus stops within 230 metres of a rail entrance are considered for a walking transfer. Pedestrian routing checks the street leg. Indoor travel uses entrance and station positions plus a time allowance. Elevators, gates and queues may change the actual time.
-- Matched KMB and Citybus trips use scheduled total durations and approximate weekly hours. Segment times, holiday service and transfers remain estimates. Other services use a distance and dwell-time model.
+- Daily and weekly service patterns omit temporary diversions, holiday exceptions and cancellations. Unmatched services use a distance and dwell-time model. The arrival range allows for uncertain waiting, riding and walking times and is not a statistical confidence interval.
+- Roadside interchanges use nearby poles and a walking distance limit. Candidates are ranked and capped to bound work. Searching for a number or an ordered combination with `+` reruns the search before ranking. Unscheduled red minibuses are outside the green minibus feed.
+- Light Rail and the Peak Tram are timetable estimates. Light Rail opening hours and the time between stops are approximate. Check operating notices for special departures and intermediate Peak Tram stops.
 
 ## Comfort model
 
 - Outdoor exposure is derived from walking plus part of waiting time.
 - MTR time is used as a proxy for indoor travel.
-- Covered walkway, actual shade, air conditioning, slope, stairs and indoor opening hours are not yet attached to street segments.
+- Slope and stairs affect walking time. The comfort score does not yet measure actual shade, covered walkways or air conditioning.
 - Therefore all comfort UI is explicitly labelled as estimated.
 
 ## Live data

@@ -18,6 +18,7 @@ for (const testFile of [
   'tests/core/version-monitor.test.cjs',
   'tests/core/journey-index.test.cjs',
   'tests/core/web-transit.test.cjs',
+  'tests/core/cross-district.test.cjs',
   'tests/core/mtr-stations.test.cjs',
   'tests/core/mtr-provider.test.cjs',
   'tests/core/journey-index-provider-coverage.test.cjs',

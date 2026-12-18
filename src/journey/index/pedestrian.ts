@@ -4,7 +4,7 @@ import type { Coordinate } from '../model/types';
 import type { IndexedHub, JourneyIndexBundle, JourneyPoint, JourneyWalk, IndexedJourneyLeg } from './types';
 
 type Point = JourneyPoint | IndexedHub;
-export type RouteWalking = (from: JourneyPoint, to: JourneyPoint) => Promise<JourneyWalk>;
+export type RouteWalking = (from: JourneyPoint, to: JourneyPoint, atMs?: number) => Promise<JourneyWalk>;
 const distance = (a: Coordinate, b: Coordinate) => haversineMeters(a.lat, a.lng, b.lat, b.lng);
 const stationCode = (point: Point) =>
   'members' in point ? point.members.find((m) => m.provider === 'MTR')?.stopId : undefined;
@@ -70,7 +70,7 @@ function approaches(a: Point, b: Point) {
     .map((gate) => {
       const insideMeters = Math.round(distance(station, gate));
       // The map has the entrance and station centre, not a full indoor floor plan.
-      const insideMinutes = 1.5 + insideMeters / 60;
+      const insideMinutes = 1.25 + insideMeters / 70;
       const outside = distance(gate, street);
       return { gate, insideMeters, insideMinutes, outside, entering };
     })
@@ -109,18 +109,23 @@ export function estimateWalk(a: Point, b: Point): JourneyWalk {
     },
     a,
     b,
-    entry
+    entry,
   );
 }
 
-export async function routeWalk(a: Point, b: Point, route: RouteWalking): Promise<JourneyWalk> {
+export async function routeWalk(
+  a: Point,
+  b: Point,
+  route: RouteWalking,
+  atMs?: number,
+): Promise<JourneyWalk> {
   if (stationCode(a) && stationCode(b) && distance(a, b) < 1) return estimateWalk(a, b);
   const entries = approaches(a, b);
   const query = async (entry?: Approach) => {
     const from = entry && !entry.entering ? entry.gate : asPoint(a);
     const to = entry?.entering ? entry.gate : asPoint(b);
     try {
-      const walk = await route(from, to);
+      const walk = await route(from, to, atMs);
       return includeStation(walk, a, b, entry);
     } catch {
       /* Keep this segment usable even if another route request fails. */
@@ -129,14 +134,53 @@ export async function routeWalk(a: Point, b: Point, route: RouteWalking): Promis
   };
   const walk = await query(entries[0]);
   if (
-    walk?.source === 'routed' &&
     entries[1] &&
-    walk.meters - entries[0].insideMeters > entries[0].outside * 1.8 + 100
+    (!walk ||
+      (walk.source === 'routed' && walk.meters - entries[0].insideMeters > entries[0].outside * 1.6 + 70))
   ) {
-    const alternate = await query(entries[1]);
-    if (alternate?.source === 'routed' && alternate.minutes < walk.minutes) return alternate;
+    const alternatives = await Promise.all(entries.slice(1, 3).map(query));
+    let best = walk;
+    for (const alternate of alternatives) {
+      if (alternate?.source === 'routed' && (!best || alternate.minutes < best.minutes)) best = alternate;
+    }
+    if (best) return best;
   }
   return walk || { ...estimateWalk(a, b), source: 'estimated' };
+}
+
+// A station selected as a place has a centroid coordinate. Do not force
+// passengers off a bus to walk on the street to the middle of the tracks.
+// Route to a public entrance and allow for the concourse where necessary.
+export async function endpointWalk(
+  index: JourneyIndexBundle,
+  point: JourneyPoint,
+  stop: IndexedHub,
+  alighting: boolean,
+  route: RouteWalking,
+  atMs: number,
+) {
+  const cell = Math.floor(point.lng / 0.01) + ':' + Math.floor(point.lat / 0.01);
+  const station =
+    !stationCode(stop) &&
+    (index.cells[cell] || [])
+      .map((id) => index.hubById.get(id))
+      .find((h): h is IndexedHub => !!h && !!stationCode(h) && distance(h, point) < 1);
+  if (station && portals(station).length) {
+    // The station itself is the requested place. The journey starts/ends
+    // at its entrance, whereas someone boarding a train needs the platform.
+    const options = portals(station).sort((a, b) => distance(stop, a) - distance(stop, b));
+    let best: JourneyWalk | undefined;
+    for (const gate of options.slice(0, 3)) {
+      if (best?.source === 'routed' && distance(stop, gate) > best.meters) break;
+      const walk = alighting
+        ? await routeWalk(stop, gate, route, atMs)
+        : await routeWalk(gate, stop, route, atMs);
+      if (!best || (walk.source === 'routed' && (best.source === 'estimated' || walk.minutes < best.minutes)))
+        best = { ...walk, exit: gate.name };
+    }
+    if (best) return best;
+  }
+  return alighting ? routeWalk(stop, point, route, atMs) : routeWalk(point, stop, route, atMs);
 }
 
 export function transferLeg(from: IndexedHub, to: IndexedHub, walk: JourneyWalk): IndexedJourneyLeg {

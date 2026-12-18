@@ -60,6 +60,8 @@ const TRANSFER_HEADWAY_MINUTES: Record<string, number> = {
   CTB: 8,
   GMB: 10,
   MTR: 4,
+  LRT: 5,
+  PTRAM: 8,
 };
 
 function navigationErrorForLocationStatus(status: LocationStatus): string | null {

@@ -106,6 +106,9 @@ export default function JourneyResultScreen() {
     setDepartureMs(time);
     setEditingTime(false);
   };
+  const [routeInput, setRouteInput] = useState('');
+  const [via, setVia] = useState('');
+  const applyVia = () => setVia(routeInput.normalize('NFKC').trim().toUpperCase());
   const [minibusOnly, setMinibusOnly] = useState(false);
   const [refining, setRefining] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
@@ -134,6 +137,7 @@ export default function JourneyResultScreen() {
 
     const session = createProgressiveJourneySession(fromPoint, toPoint, 'recommended', {
       departureMs,
+      via: via ? via.split(/[\s+,>→、/]+/).filter(Boolean) : undefined,
       isActive: () => generation === generationRef.current,
       onUpdate: updated => {
         if (generation !== generationRef.current) return;
@@ -178,7 +182,7 @@ export default function JourneyResultScreen() {
     return () => {
       if (generation === generationRef.current) generationRef.current += 1;
     };
-  }, [fromPoint.lat, fromPoint.lng, fromPoint.name, toPoint.lat, toPoint.lng, toPoint.name, planAttempt, departureMs]);
+  }, [fromPoint.lat, fromPoint.lng, fromPoint.name, toPoint.lat, toPoint.lng, toPoint.name, planAttempt, departureMs, via]);
 
   const allRanked = useMemo(
     () => applyJourneyPolicy([...displayedOptions], policy),
@@ -389,6 +393,23 @@ export default function JourneyResultScreen() {
                 )}
               </View>
             )}
+            {!navigationActive && (
+              <View style={styles.departure}>
+                <TextInput accessibilityLabel={language==='en'?'Route numbers':'指定路線'}
+                  style={[styles.timeInput,{flex:1,minWidth:128}]} value={routeInput}
+                  placeholder={language==='en'?'Route number or 2 routes joined by +':'指定路線，可用 + 連接轉車路線'}
+                  placeholderTextColor={COLORS.textTertiary}
+                  autoCapitalize="characters" maxLength={28} onChangeText={setRouteInput}
+                  returnKeyType="search" onSubmitEditing={applyVia}/>
+                <Pressable accessibilityRole="button" style={styles.timeButton} onPress={applyVia}>
+                  <Text style={styles.timeAction}>{language==='en'?'Search routes':'查路線'}</Text>
+                </Pressable>
+                {via ? <Pressable accessibilityRole="button" style={styles.timeButton}
+                  onPress={()=>{setRouteInput('');setVia('');}}>
+                  <Text style={styles.timeLabel}>{language==='en'?'Clear':'清除'}</Text>
+                </Pressable> : null}
+              </View>
+            )}
             <View style={styles.countRow}>
               <Text style={styles.countTitle}>{t('journey.optionsFound', { count: ranked.length })}</Text>
               <View style={styles.countMetaRow}>
@@ -437,7 +458,7 @@ export default function JourneyResultScreen() {
             {ranked.length === 0 && refining ? null : ranked.length === 0 ? (
               <View style={styles.emptyCard}>
                 <Text style={styles.emptyTitle}>{t('journey.noResult')}</Text>
-                <Text style={styles.emptyText}>{t('journey.noResultHelp')}</Text>
+                <Text style={styles.emptyText}>{via ? language==='en'?'Try another departure time or clear the route filter.':'可試其他出發時間或清除指定路線。' : t('journey.noResultHelp')}</Text>
               </View>
             ) : (
               ranked.map((option, index) => (
@@ -461,6 +482,9 @@ export default function JourneyResultScreen() {
               ))
             )}
 
+            <Text style={[styles.mapNote,{marginHorizontal:16,marginTop:12}]}>
+              {language==='en'?'Pedestrian and road data © HKSAR Government and relevant organisations. Lands Department and Transport Department, CSDI Portal.':'行人道路及行車線資料 © 香港特別行政區政府及相關機構。地政總署、運輸署，空間數據共享平台。'}
+            </Text>
           </View>
         </ScrollView>
       )}

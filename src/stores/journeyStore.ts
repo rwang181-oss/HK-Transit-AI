@@ -53,6 +53,8 @@ const DEFAULT_WAIT_MINUTES: Record<ProviderId, number> = {
   CTB: 8,
   GMB: 10,
   MTR: 4,
+  LRT: 5,
+  PTRAM: 8,
 };
 
 function hasCoordinates(value: { lat: number; lng: number }): boolean {
