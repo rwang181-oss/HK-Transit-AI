@@ -6,7 +6,7 @@ import type {
   ETA,
 } from './types';
 import * as kmbAPI from '@/src/services/kmbAPI';
-import { parseKmbServiceType } from './kmbServiceVariant';
+import { createKmbServiceVariant, parseKmbServiceType } from './kmbServiceVariant';
 
 export const kmbProvider: TransitProvider = {
   id: 'KMB',
@@ -16,6 +16,7 @@ export const kmbProvider: TransitProvider = {
     return raw.map((r) => ({
       route: r.route,
       bound: r.bound,
+      routeVariant: createKmbServiceVariant(Number(r.service_type)),
       orig_en: r.orig_en,
       orig_tc: r.orig_tc,
       dest_en: r.dest_en,
@@ -46,6 +47,7 @@ export const kmbProvider: TransitProvider = {
     return raw.map((rs) => ({
       route: rs.route,
       bound: rs.bound,
+      routeVariant,
       seq: rs.seq,
       stopId: rs.stop,
       provider: 'KMB',

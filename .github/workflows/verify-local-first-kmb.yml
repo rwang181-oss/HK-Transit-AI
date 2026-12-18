@@ -45,6 +45,9 @@ jobs:
           const required = [
             'dist/version.json',
             'dist/index.html',
+            'dist/data/journey/stations.json',
+            'dist/data/journey/services.json',
+            'dist/data/journey/leaflet/leaflet.css',
             'dist/data/journey/meta.json',
             'dist/data/journey/hubs.json',
             'dist/data/journey/cells.json',

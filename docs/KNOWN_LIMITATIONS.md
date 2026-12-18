@@ -2,10 +2,10 @@
 
 ## Routing
 
-- Walking distance currently uses geographic distance and transfer proxies, not a complete pedestrian street graph.
+- Walking sections use the pedestrian routing service when available. A distance-based estimate is shown while waiting or offline.
 - Map polylines connect journey waypoints and are not turn-by-turn paths.
 - Transfer edges are approximations.
-- Ride times use the existing deterministic transit graph model; they are not full timetable simulations.
+- Matched KMB and Citybus trips use scheduled total durations and approximate weekly hours. Segment times, holiday service and transfers remain estimates. Other services use a distance and dwell-time model.
 
 ## Comfort model
 
@@ -18,9 +18,9 @@
 
 - Public operator APIs can be unavailable, delayed or rate-limited.
 - Fallback wait values are shown as estimates rather than zero.
-- The supplied GMB snapshot is legacy and requires refresh.
-- MTR station coordinates are incomplete.
-- Place search relies on a throttled public Nominatim request and has no persistent offline POI index.
+- Minibus journeys use an estimated wait until the official stop-specific ETA is available. A changed stop ID causes the planner to keep the estimate.
+- The local search index includes transit stops and selected Hong Kong landmarks. Other address searches require a separate Nominatim request.
+- Station coordinates represent individual stations. Actual entrance locations and walking times vary.
 
 ## Live journey
 

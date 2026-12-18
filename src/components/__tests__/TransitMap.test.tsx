@@ -65,7 +65,7 @@ const mockLeaflet = {
     polylineInstances.push(polyline);
     return polyline;
   }),
-  tileLayer: jest.fn(() => ({ addTo: jest.fn() })),
+  tileLayer: jest.fn(() => ({ on: jest.fn(), addTo: jest.fn() })),
 };
 
 jest.mock('@/src/components/loadLeaflet', () => ({
@@ -192,6 +192,15 @@ describe('TransitMap web GPS following', () => {
     }) as typeof requestAnimationFrame;
   });
 
+  it('does not undo fitted route bounds with a second camera move', async () => {
+    const origin = {id: 'start', lat: 22.31, lng: 114.17};
+    const end = {id: 'end', lat: 22.28, lng: 114.15};
+    const {container, root} = await mountWebMap(<TransitMap center={end} points={[origin, end]} />);
+    expect(mockMap.fitBounds).toHaveBeenCalledTimes(1);
+    expect(mockMap.setView).not.toHaveBeenCalled();
+    await unmountWebMap(container, root);
+  });
+
   it('moves a keyed marker without rebuilding the map, tiles, or unchanged route', async () => {
     const initial = { lat: 22.2819, lng: 114.1588 };
     const moved = { lat: 22.2825, lng: 114.1594 };
@@ -238,6 +247,11 @@ describe('TransitMap web GPS following', () => {
 
     expect(mockLeaflet.map).toHaveBeenCalledTimes(1);
     expect(mockLeaflet.tileLayer).toHaveBeenCalledTimes(1);
+    expect(mockLeaflet.tileLayer).toHaveBeenCalledWith(
+      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      expect.objectContaining({ maxNativeZoom: 19, updateWhenIdle: false, keepBuffer: 2,
+        attribution: expect.stringContaining('openstreetmap.org/copyright') })
+    );
     expect(markerInstances).toHaveLength(2);
     expect(currentLocationMarker.setLatLng).toHaveBeenCalledTimes(1);
     expect(currentLocationMarker.setLatLng).toHaveBeenCalledWith([moved.lat, moved.lng]);

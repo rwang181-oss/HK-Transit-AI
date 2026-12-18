@@ -23,7 +23,7 @@ interface RouteData {
 }
 
 const CACHE_KEY = 'hk-transit-route-data';
-const STOP_ROUTES_CACHE_KEY = 'hk-transit-stop-routes-v2';
+const STOP_ROUTES_CACHE_KEY = 'hk-transit-stop-routes-v3';
 let routeDataLoad: Promise<void> | null = null;
 let allRouteStopsLoad: Promise<void> | null = null;
 
@@ -118,17 +118,18 @@ export const useRouteStore = create<RouteState>((set, get) => ({
         const routes = get().routes.length ? get().routes : await fetchAllRoutes();
         const allRouteStops = await fetchAllRouteStops();
         const routeMap = new Map<string, Route>();
-        for (const route of routes) routeMap.set(`${route.route}:${route.bound}`, route);
+        for (const route of routes) routeMap.set(`${route.route}:${route.bound}:${route.service_type || '1'}`, route);
 
         const stopToRoutes: Record<string, RouteInfo[]> = {};
         for (const item of allRouteStops) {
           const list = stopToRoutes[item.stop] || (stopToRoutes[item.stop] = []);
-          const route = routeMap.get(`${item.route}:${item.bound}`);
-          if (list.some((entry) => entry.route === item.route && entry.bound === item.bound)) continue;
+          const serviceType = Number(item.service_type) || 1;
+          const route = routeMap.get(`${item.route}:${item.bound}:${serviceType}`);
+          if (list.some(entry => entry.route === item.route && entry.bound === item.bound && entry.serviceType === serviceType)) continue;
           list.push({
             route: item.route,
             bound: item.bound,
-            serviceType: parseInt(item.service_type, 10) || 1,
+            serviceType,
             seq: item.seq,
             dest_en: route?.dest_en || '',
             dest_tc: route?.dest_tc || '',

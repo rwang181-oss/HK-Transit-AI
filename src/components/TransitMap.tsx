@@ -16,6 +16,7 @@ import {
 } from '@/src/components/transitMapInitialization';
 import { loadLeaflet } from '@/src/components/loadLeaflet';
 import { createLeafletLayerController } from '@/src/components/leafletLayerController';
+import { addStreetTiles, ensureMapStyles } from '@/src/components/webMap';
 import { COLORS } from '@/src/utils/constants';
 
 export type { MapPath, MapPoint } from '@/src/components/transitMapInitialization';
@@ -39,18 +40,6 @@ function pointColor(kind: MapPoint['kind']): string {
   }
 }
 
-function ensureLeafletCss(): void {
-  if (typeof document === 'undefined') return;
-  const id = 'hk-transit-leaflet-css';
-  if (document.getElementById(id)) return;
-  const link = document.createElement('link');
-  link.id = id;
-  link.rel = 'stylesheet';
-  link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-  link.crossOrigin = 'anonymous';
-  document.head.appendChild(link);
-}
-
 export function TransitMap({
   center,
   points,
@@ -69,6 +58,7 @@ export function TransitMap({
   const initializationRef = useRef<ReturnType<typeof createTransitMapInitialization> | null>(null);
   const followingRef = useRef(true);
   const [loading, setLoading] = useState(Platform.OS === 'web');
+  const retryTiles = useRef<(() => void) | null>(null);
   const [mapError, setMapError] = useState(false);
   const [following, setFollowing] = useState(true);
   const [mapReadyVersion, setMapReadyVersion] = useState(0);
@@ -85,7 +75,7 @@ export function TransitMap({
 
     void (async () => {
       try {
-        ensureLeafletCss();
+        ensureMapStyles();
         const L = await loadLeaflet();
         if (disposed || !containerRef.current) return;
         const initial = initializationRef.current!.consume();
@@ -100,20 +90,6 @@ export function TransitMap({
           zoomAnimation: false,
           markerZoomAnimation: false,
         });
-        L.tileLayer(
-          'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-          {
-            subdomains: 'abcd',
-            maxZoom: 20,
-            minZoom: 10,
-            detectRetina: false,
-            updateWhenIdle: true,
-            updateWhenZooming: false,
-            keepBuffer: 0,
-            crossOrigin: true,
-            attribution: '© OpenStreetMap contributors © CARTO',
-          }
-        ).addTo(map);
         map.on('click', (event: any) => {
           pickHandlerRef.current?.({ lat: event.latlng.lat, lng: event.latlng.lng });
         });
@@ -143,12 +119,13 @@ export function TransitMap({
         });
         layerControllerRef.current = layerController;
         layerController.reconcile(initial.points, initial.paths, initial.shouldFitBounds);
+        retryTiles.current = addStreetTiles(L, map, failed => { if (!disposed) setMapError(failed); });
         setMapReadyVersion((version) => version + 1);
-        requestAnimationFrame(() => map.invalidateSize(false));
+        requestAnimationFrame(() => { if (!disposed) map.invalidateSize(false); });
 
         if (typeof ResizeObserver !== 'undefined') {
           observer = new ResizeObserver(() => {
-            requestAnimationFrame(() => map?.invalidateSize(false));
+            requestAnimationFrame(() => { if (!disposed) map.invalidateSize(false); });
           });
           observer.observe(containerRef.current as any);
         }
@@ -163,6 +140,7 @@ export function TransitMap({
     return () => {
       disposed = true;
       observer?.disconnect();
+      retryTiles.current = null;
       mapRef.current = null;
       leafletRef.current = null;
       layerControllerRef.current = null;
@@ -186,9 +164,10 @@ export function TransitMap({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || followPoint) return;
+    // Multi-point routes already have a camera chosen by fitBounds.
+    if (!map || followPoint || points.length > 1 || paths.length) return;
     map.setView([center.lat, center.lng], map.getZoom(), { animate: false });
-  }, [center.lat, center.lng, followPoint, mapReadyVersion]);
+  }, [center.lat, center.lng, followPoint, points.length, paths.length, mapReadyVersion]);
 
   const recenter = () => {
     followingRef.current = true;
@@ -235,8 +214,13 @@ export function TransitMap({
         </View>
       ) : null}
       {mapError ? (
-        <View pointerEvents="none" style={styles.mapOverlay}>
+        <View pointerEvents="box-none" style={styles.mapOverlay}>
           <Text style={styles.errorText}>{t('journey.mapUnavailable')}</Text>
+          {retryTiles.current && (
+            <Pressable accessibilityRole="button" style={styles.tileRetry} onPress={() => retryTiles.current?.()}>
+              <Text style={styles.retryText}>{t('common.retry')}</Text>
+            </Pressable>
+          )}
         </View>
       ) : null}
       {!following && followPoint && !mapError ? (
@@ -279,6 +263,8 @@ const styles = StyleSheet.create({
     gap: 8,
     backgroundColor: 'rgba(244,246,248,0.88)',
   },
+  tileRetry: { backgroundColor: COLORS.hkRed, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 18 },
+  retryText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   loadingText: { color: COLORS.textSecondary, fontSize: 12, fontWeight: '600' },
   errorText: { color: COLORS.textSecondary, fontSize: 12, fontWeight: '600' },
   recenterButton: {

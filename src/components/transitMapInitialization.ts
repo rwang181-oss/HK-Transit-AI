@@ -1,3 +1,5 @@
+import type { JourneyGeometryPoint } from '../journey/model/types';
+
 export interface MapPoint {
   id: string;
   lat: number;
@@ -11,6 +13,37 @@ export interface MapPath {
   points: Array<{ lat: number; lng: number }>;
   color?: string;
   dashed?: boolean;
+}
+
+export function journeyMapLayers(id: string, geometry: JourneyGeometryPoint[]) {
+  const points: MapPoint[] = [];
+  const paths: MapPath[] = [];
+  const start = geometry[0];
+  const end = geometry[geometry.length - 1];
+  let first = -1;
+  let last = -1;
+  const sameLocation = (a: JourneyGeometryPoint, b: JourneyGeometryPoint) => a.lat === b.lat && a.lng === b.lng;
+  geometry.forEach((point, index) => {
+    if (!point.kind || point.kind === 'walk') return;
+    if (point.kind === 'stop') {
+      if (first < 0) first = index;
+      last = index;
+      if (sameLocation(start, point) || sameLocation(end, point)) return;
+    }
+    points.push({ ...point, id: id + ':point:' + index, kind: point.kind });
+  });
+  if (first < 0 || last === first) {
+    paths.push({ id, points: geometry });
+  } else {
+    if (!sameLocation(start, geometry[first])) {
+      paths.push({ id: id + ':access', points: geometry.slice(0, first + 1), dashed: true });
+    }
+    paths.push({ id, points: geometry.slice(first, last + 1) });
+    if (!sameLocation(end, geometry[last])) {
+      paths.push({ id: id + ':egress', points: geometry.slice(last), dashed: true });
+    }
+  }
+  return { points, paths };
 }
 
 export interface TransitMapInitializationInput {

@@ -9,6 +9,7 @@ jest.mock('react-native', () => {
   const host = (name: string) => ReactModule.forwardRef((props: any, ref: any) =>
     ReactModule.createElement(name, { ...props, ref }, props.children));
   return {
+    useWindowDimensions: () => ({ width: 390, height: 844 }),
     ActivityIndicator: host('ActivityIndicator'), Pressable: host('Pressable'),
     SafeAreaView: host('SafeAreaView'), ScrollView: host('ScrollView'),
     Text: host('Text'), View: host('View'),

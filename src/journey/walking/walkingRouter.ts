@@ -44,8 +44,8 @@ const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_CACHE_TTL_MS = 24 * 60 * 60_000;
 
 export function conservativeWalkingRoute(from: Coordinate, to: Coordinate): WalkingRoute {
-  const meters = Math.max(1, Math.round(haversineMeters(from.lat, from.lng, to.lat, to.lng) * 1.35));
-  const minutes = Math.max(2, meters / 70);
+  const meters = Math.round(haversineMeters(from.lat, from.lng, to.lat, to.lng) * 1.35);
+  const minutes = meters ? Math.max(1, meters / 70) : 0;
   return {
     meters,
     minutes,
@@ -119,6 +119,7 @@ export function createWalkingRouter(options: WalkingRouterOptions = {}) {
   const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   const maxConcurrency = Math.max(1, options.maxConcurrency ?? 4);
   const cache = new Map<string, CacheEntry>();
+  const pending = new Map<string, Promise<WalkingRoute>>();
   let active = 0;
   const waiting: Array<() => void> = [];
 
@@ -176,12 +177,21 @@ export function createWalkingRouter(options: WalkingRouterOptions = {}) {
 
   return {
     async route(from: Coordinate, to: Coordinate): Promise<WalkingRoute> {
+      if (haversineMeters(from.lat, from.lng, to.lat, to.lng) < 0.5) {
+        return { meters: 0, minutes: 0, source: 'routed', geometry: [from, to] };
+      }
       const key = keyFor(from, to);
       const cached = cache.get(key);
       if (cached && cached.expiresAt > now()) return cached.value;
-      const value = await runLimited(() => fetchRoute(from, to));
-      cache.set(key, { value, expiresAt: now() + cacheTtlMs });
-      return value;
+      const shared = pending.get(key);
+      if (shared) return shared;
+      const request = runLimited(() => fetchRoute(from, to)).then(value => {
+        const ttl = value.source === 'routed' ? cacheTtlMs : Math.min(cacheTtlMs, 30_000);
+        cache.set(key, { value, expiresAt: now() + ttl });
+        return value;
+      }).finally(() => pending.delete(key));
+      pending.set(key, request);
+      return request;
     },
     clear() {
       cache.clear();

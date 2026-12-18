@@ -1,3 +1,5 @@
+import { loadSearchPlaces } from '../journey/index/loader';
+import { searchPlaces } from '../journey/search/placeSearch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import {
@@ -24,6 +26,7 @@ import {
   walkingRouter,
   type WalkingRoute,
 } from '@/src/journey/walking/walkingRouter';
+import { createKmbServiceVariant } from '../journey/providers/kmbServiceVariant';
 import * as kmbAPI from '@/src/services/kmbAPI';
 import type {
   ComfortMetrics,
@@ -39,7 +42,7 @@ import { selectDepartureEstimate } from '@/src/journey/realtime/departureSelecto
 import { waitAfterWalking } from '@/src/journey/realtime/navigationTiming';
 import { mapWithConcurrency } from '@/src/utils/asyncPool';
 
-const KMB_CACHE_KEY = '@hk-transit-ai/kmb-topology-v2';
+const KMB_CACHE_KEY = '@hk-transit-ai/kmb-topology-v3';
 const MAX_WALK_TO_STATION_M = 1_200;
 const MAX_WALK_FROM_STATION_M = 1_200;
 const MAX_ROUTE_AWARE_HUBS = 20;
@@ -51,10 +54,6 @@ const DEFAULT_WAIT_MINUTES: Record<ProviderId, number> = {
   GMB: 10,
   MTR: 4,
 };
-
-function normalizeSearch(value: string): string {
-  return String(value || '').toLowerCase().replace(/[^a-z0-9一-鿿]/g, '');
-}
 
 function hasCoordinates(value: { lat: number; lng: number }): boolean {
   return Number.isFinite(value.lat) && Number.isFinite(value.lng) && value.lat !== 0 && value.lng !== 0;
@@ -118,7 +117,7 @@ interface JourneyState {
   dataWarnings: string[];
   loadData: () => Promise<void>;
   searchStops: (query: string) => StopHub[];
-  searchAny: (query: string) => Promise<PlaceSuggestion[]>;
+  searchAny: (query: string, language?: string, signal?: AbortSignal, online?: boolean) => Promise<PlaceSuggestion[]>;
   plan: (
     from: TripPoint,
     to: TripPoint,
@@ -157,6 +156,7 @@ async function fetchFreshKmbTopology(): Promise<CachedTopology> {
       links: routeStops.map((link) => ({
         route: link.route,
         bound: link.bound,
+        routeVariant: createKmbServiceVariant(Number(link.service_type)),
         seq: Number(link.seq),
         stopId: link.stop,
         provider: 'KMB',
@@ -326,7 +326,8 @@ async function fetchDepartureEstimate(
   route: string,
   bound: 'O' | 'I',
   hub: StopHub,
-  walkToMinutes: number
+  walkToMinutes: number,
+  variant?: string
 ): Promise<DepartureEstimate> {
   const fallback = DEFAULT_WAIT_MINUTES[providerId];
   const member = hub.members.find((item) => item.provider === providerId);
@@ -337,7 +338,7 @@ async function fetchDepartureEstimate(
   }
   try {
     const provider = await getProvider(providerId);
-    const etaRows = await provider.fetchETA(member.stopId, route);
+    const etaRows = await provider.fetchETA(member.stopId, route, variant);
     const times = etaRows
       .filter((row) => !row.bound || row.bound === bound)
       .map((row) => Math.ceil((new Date(row.eta).getTime() - requestedAtMs) / 60_000))
@@ -567,45 +568,30 @@ export const useJourneyStore = create<JourneyState>((set, get) => ({
     return journeyDataLoad;
   },
 
-  searchStops: (query) => {
-    const normalized = normalizeSearch(query);
-    if (!normalized) return [];
-    return get().hubs
-      .map((hub) => {
-        const names = [hub.name_en, hub.name_tc, hub.name_sc].map(normalizeSearch);
-        let score = 0;
-        for (const name of names) {
-          if (!name) continue;
-          if (name === normalized) score = Math.max(score, 8);
-          else if (name.startsWith(normalized)) score = Math.max(score, 6);
-          else if (name.includes(normalized)) score = Math.max(score, 4);
-          else if (normalized.includes(name)) score = Math.max(score, 2);
-        }
-        return { hub, score };
-      })
-      .filter((item) => item.score > 0 && hasCoordinates(item.hub))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 15)
-      .map((item) => item.hub);
-  },
+  searchStops: (query) => searchPlaces(get().hubs, query, 15),
 
-  searchAny: async (query) => {
+  searchAny: async (query, language = 'en', signal, online = false) => {
     const trimmed = query.trim();
-    if (!trimmed) return [];
-    const stationHits = get().searchStops(trimmed).slice(0, 8).map((hub) => ({
-      id: `hub:${hub.id}`,
-      kind: 'hub' as const,
-      hubId: hub.id,
-      lat: hub.lat,
-      lng: hub.lng,
-      name: hub.name_en || hub.name_tc || hub.name_sc,
-      secondary: hub.name_tc || hub.name_sc,
-      providers: [...new Set(hub.members.map((member) => member.provider))],
-    }));
-    if (stationHits.length >= 5) return stationHits;
+    if (!trimmed || signal?.aborted) return [];
+    if (!online) {
+      const places = await loadSearchPlaces().catch(() => get().hubs);
+      if (signal?.aborted) return [];
+      return searchPlaces<StopHub>(places, trimmed).map(hub => {
+        const name = language === 'en' ? hub.name_en : hub.name_tc;
+        return {
+          id: hub.id,
+          kind: hub.members.length ? 'hub' as const : 'place' as const,
+          hubId: hub.members.length ? hub.id : undefined,
+          lat: hub.lat, lng: hub.lng,
+          name: name || hub.name_tc || hub.name_en,
+          secondary: language === 'en' ? hub.name_tc : hub.name_en,
+          providers: [...new Set(hub.members.map(member => member.provider))],
+        };
+      });
+    }
     const { geocodeAddress } = await import('@/src/journey/geo/geocode');
-    const points = await geocodeAddress(trimmed);
-    const placeHits = points.map((point, index) => ({
+    const points = await geocodeAddress(trimmed, signal);
+    return points.map((point, index) => ({
       id: `place:${index}:${point.lat.toFixed(5)}:${point.lng.toFixed(5)}`,
       kind: 'place' as const,
       lat: point.lat,
@@ -613,7 +599,6 @@ export const useJourneyStore = create<JourneyState>((set, get) => ({
       name: point.name,
       secondary: point.detail,
     }));
-    return [...stationHits, ...placeHits].slice(0, 10);
   },
 
   plan: async (from, to, weather = DEFAULT_WEATHER, policy: JourneyPolicy = 'recommended') => {
@@ -627,12 +612,12 @@ export const useJourneyStore = create<JourneyState>((set, get) => ({
     const candidates = retainCandidatePools([...direct, ...transfer]);
 
     const options = await mapWithConcurrency(candidates, ETA_CONCURRENCY, async (candidate, index) => {
-      const { provider, route, bound } = parseRouteServiceKey(candidate.routeKey);
+      const { provider, route, bound, routeVariant } = parseRouteServiceKey(candidate.routeKey);
       const [walkTo, walkFrom] = await Promise.all([
         walkingRouter.route(from, candidate.boardHub),
         walkingRouter.route(candidate.alightHub, to),
       ]);
-      const departure = await fetchDepartureEstimate(provider, route, bound, candidate.boardHub, walkTo.minutes);
+      const departure = await fetchDepartureEstimate(provider, route, bound, candidate.boardHub, walkTo.minutes, routeVariant);
       const itinerary = itineraryForCandidate(candidate);
       return buildOption(candidate, departure, itinerary, graph, from, to, weather, index, walkTo, walkFrom);
     });

@@ -16,6 +16,9 @@ import {
   type PlaceSuggestion,
   type TripPoint,
 } from '@/src/stores/journeyStore';
+import { loadSearchPlaces, loadTransitNetwork } from '@/src/journey/index/loader';
+import { isBusQuery } from '@/src/journey/search/routeCatalog';
+import { useRouteCatalogStore } from '@/src/stores/routeCatalogStore';
 import { useMapPickerStore } from '@/src/stores/mapPickerStore';
 import { isUsableLocationSample, useLocationStore } from '@/src/stores/locationStore';
 import { useWeatherStore } from '@/src/stores/weatherStore';
@@ -53,7 +56,31 @@ export default function JourneyScreen() {
   const [activeField, setActiveField] = useState<Target | null>(null);
   const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
   const [searching, setSearching] = useState(false);
-  const hasEditedFrom = useRef(false);
+  const originRevision = useRef(0);
+  const [addresses, setAddresses] = useState<PlaceSuggestion[] | null>(null);
+  const [lookingUpAddress, setLookingUpAddress] = useState(false);
+  const addressRequest = useRef<AbortController | null>(null);
+  const activeQuery = (activeField === 'from' ? fromQuery : activeField === 'to' ? toQuery : '').trim();
+  const routeQuery = isBusQuery(activeQuery);
+  const openRoutes = () => {
+    useRouteCatalogStore.getState().setQuery(activeQuery);
+    router.push('/search');
+  };
+  const searchAddress = async () => {
+    if (activeQuery.length < 2 || addressRequest.current) return;
+    const controller = new AbortController();
+    addressRequest.current = controller;
+    setLookingUpAddress(true);
+    const results = await searchAny(activeQuery, lang, controller.signal, true).catch(() => []);
+    if (controller.signal.aborted) return;
+    addressRequest.current = null;
+    setAddresses(results);
+    setLookingUpAddress(false);
+  };
+  const submitSearch = () => {
+    if (routeQuery) openRoutes();
+    else void searchAddress();
+  };
 
   const myLocationLabel = t('journey.myLocation');
 
@@ -72,6 +99,7 @@ export default function JourneyScreen() {
       name: pendingMapPick.name,
     };
     if (pendingMapPick.target === 'from') {
+      originRevision.current++;
       setFromPoint(point);
       setFromQuery(point.name);
     } else {
@@ -83,40 +111,46 @@ export default function JourneyScreen() {
     setPendingMapPick(null);
   }, [pendingMapPick, setPendingMapPick]);
 
-  const activeQuery = activeField === 'from' ? fromQuery : activeField === 'to' ? toQuery : '';
-
   useEffect(() => {
-    let cancelled = false;
-    const query = activeQuery.trim();
-    if (!activeField || query.length < 2) {
-      setSuggestions([]);
+    setSuggestions([]);
+    setAddresses(null);
+    setLookingUpAddress(false);
+    if (!activeField || activeQuery.length < 2) {
       setSearching(false);
-      return undefined;
+      return;
     }
-
+    const controller = new AbortController();
+    setSearching(true);
     const timer = setTimeout(() => {
-      setSearching(true);
-      void searchAny(query)
-        .then((items) => {
-          if (!cancelled) setSuggestions(items.slice(0, 8));
+      void searchAny(activeQuery, lang, controller.signal, false)
+        .then(items => {
+          if (!controller.signal.aborted) setSuggestions(items.slice(0, 8));
         })
         .catch(() => {
-          if (!cancelled) setSuggestions([]);
+          if (!controller.signal.aborted) setSuggestions([]);
         })
         .finally(() => {
-          if (!cancelled) setSearching(false);
+          if (!controller.signal.aborted) setSearching(false);
         });
-    }, 420);
-
+    }, 100);
     return () => {
-      cancelled = true;
+      controller.abort();
+      addressRequest.current?.abort();
+      addressRequest.current = null;
       clearTimeout(timer);
     };
-  }, [activeField, activeQuery, searchAny]);
+  }, [activeField, activeQuery, searchAny, lang]);
+
+  const focusField = (field: Target) => {
+    setActiveField(field);
+    void loadSearchPlaces().catch(() => undefined);
+  };
 
   const selectSuggestion = (item: PlaceSuggestion) => {
     const point: TripPoint = { lat: item.lat, lng: item.lng, name: item.name };
+    void loadTransitNetwork().catch(() => undefined);
     if (activeField === 'from') {
+      originRevision.current++;
       setFromPoint(point);
       setFromQuery(item.name);
     } else {
@@ -127,27 +161,22 @@ export default function JourneyScreen() {
     setSuggestions([]);
   };
 
-  const useCurrentLocation = async () => {
-    const sample = await locateOnce();
-    if (!sample) return;
+  const useCurrentLocation = async (retry = false) => {
+    const revision = ++originRevision.current;
+    const sample = await (retry ? retryLocation() : locateOnce());
+    if (!sample || revision !== originRevision.current) return;
     setFromPoint({ ...sample.position, name: myLocationLabel });
     setFromQuery(myLocationLabel);
-    setActiveField(null);
-  };
-
-  const retryCurrentLocation = async () => {
-    const sample = await retryLocation();
-    if (!sample) return;
-    setFromPoint({ ...sample.position, name: myLocationLabel });
-    setFromQuery(myLocationLabel);
-    setActiveField(null);
+    setActiveField(field => field === 'from' ? null : field);
   };
 
   const swapPoints = () => {
+    originRevision.current++;
+    setActiveField(null);
     setFromPoint(toPoint);
     setToPoint(fromPoint);
-    setFromQuery(toPoint?.name || '');
-    setToQuery(fromPoint?.name || '');
+    setFromQuery(toQuery);
+    setToQuery(fromQuery);
   };
 
   const openMapPicker = () => {
@@ -228,9 +257,11 @@ export default function JourneyScreen() {
                 <TextInput
                   accessibilityLabel={t('journey.from')}
                   value={fromQuery}
-                  onFocus={() => setActiveField('from')}
+                  onFocus={() => focusField('from')}
+                  onSubmitEditing={submitSearch}
+                  returnKeyType="search"
                   onChangeText={(value) => {
-                    hasEditedFrom.current = true;
+                    originRevision.current++;
                     setFromQuery(value);
                     setFromPoint(null);
                     setActiveField('from');
@@ -243,7 +274,7 @@ export default function JourneyScreen() {
                   accessibilityRole="button"
                   accessibilityLabel={t('journey.myLocation')}
                   style={styles.locationButton}
-                  onPress={useCurrentLocation}
+                  onPress={() => useCurrentLocation()}
                 >
                   {locationLoading ? (
                     <ActivityIndicator size="small" color={COLORS.jade} />
@@ -256,7 +287,9 @@ export default function JourneyScreen() {
               <TextInput
                 accessibilityLabel={t('journey.to')}
                 value={toQuery}
-                onFocus={() => setActiveField('to')}
+                onFocus={() => focusField('to')}
+                onSubmitEditing={submitSearch}
+                returnKeyType="search"
                 onChangeText={(value) => {
                   setToQuery(value);
                   setToPoint(null);
@@ -279,24 +312,20 @@ export default function JourneyScreen() {
           {locationFailed ? (
             <View style={styles.locationNotice}>
               <Text style={styles.locationNoticeText}>{t(`location.errors.${locationRequestError}`)}</Text>
-              <Pressable style={styles.locationRetry} onPress={() => void retryCurrentLocation()}>
+              <Pressable style={styles.locationRetry} onPress={() => void useCurrentLocation(true)}>
                 <Text style={styles.locationRetryText}>{t('common.retry')}</Text>
               </Pressable>
             </View>
           ) : null}
 
-          <Pressable style={styles.mapPickerButton} onPress={openMapPicker}>
-            <Text style={styles.mapPickerIcon}>⌖</Text>
-            <View style={styles.mapPickerTextBlock}>
-              <Text style={styles.mapPickerTitle}>{t('journey.mapPicker')}</Text>
-              <Text style={styles.mapPickerHint}>{t('journey.mapPickerHomeHint')}</Text>
-            </View>
-            <Text style={styles.mapPickerArrow}>›</Text>
-          </Pressable>
-
-          {(searching || suggestions.length > 0) ? (
+          {(activeQuery.length >= 2 || routeQuery) ? (
             <View style={styles.suggestionCard}>
-              {suggestions.map((item) => (
+              {routeQuery && (
+                <Pressable accessibilityRole="button" style={styles.searchingRow} onPress={openRoutes}>
+                  <Text style={styles.linkText}>{t('search.findRoute', { route: activeQuery })} →</Text>
+                </Pressable>
+              )}
+              {[...(addresses || []), ...suggestions].map((item) => (
                 <Pressable
                   key={item.id}
                   onPress={() => selectSuggestion(item)}
@@ -313,7 +342,20 @@ export default function JourneyScreen() {
                   </View>
                 </Pressable>
               ))}
-              {searching ? (
+              {!searching && !lookingUpAddress && !addresses?.length && activeQuery.length >= 2 && (
+                <Pressable accessibilityRole="button" onPress={searchAddress} style={styles.searchingRow}>
+                  <Text style={styles.linkText}>{t('search.address', { query: activeQuery })} →</Text>
+                </Pressable>
+              )}
+              {!searching && !lookingUpAddress && addresses?.length === 0 && suggestions.length === 0 && (
+                <View style={styles.searchingRow}><Text style={styles.searchingText}>{t('search.noPlace')}</Text></View>
+              )}
+              {suggestions.some(item => item.kind === 'place') && (
+                <Text style={styles.dataCredit}>
+                  {lang === 'en' ? 'Place data © Lands Department, Hong Kong SAR Government' : '地點資料 © 香港特別行政區政府地政總署'}
+                </Text>
+              )}
+              {searching || lookingUpAddress ? (
                 <View style={styles.searchingRow}>
                   <ActivityIndicator size="small" color={COLORS.hkRed} />
                   <Text style={styles.searchingText}>{t('journey.searching')}</Text>
@@ -321,6 +363,15 @@ export default function JourneyScreen() {
               ) : null}
             </View>
           ) : null}
+
+          <Pressable style={styles.mapPickerButton} onPress={openMapPicker}>
+            <Text style={styles.mapPickerIcon}>⌖</Text>
+            <View style={styles.mapPickerTextBlock}>
+              <Text style={styles.mapPickerTitle}>{t('journey.mapPicker')}</Text>
+              <Text style={styles.mapPickerHint}>{t('journey.mapPickerHomeHint')}</Text>
+            </View>
+            <Text style={styles.mapPickerArrow}>›</Text>
+          </Pressable>
         </View>
       </ScrollView>
 
@@ -437,6 +488,8 @@ const styles = StyleSheet.create({
   suggestionName: { color: COLORS.textPrimary, fontSize: 14, fontWeight: '600' },
   suggestionMeta: { color: COLORS.textTertiary, fontSize: 11, marginTop: 3 },
   searchingRow: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 },
+  linkText: { color: COLORS.hkRed, fontSize: 14, fontWeight: '600', flexShrink: 1 },
+  dataCredit: { fontSize: 10, color: COLORS.textSecondary, paddingHorizontal: 14, paddingBottom: 10 },
   searchingText: { color: COLORS.textSecondary, fontSize: 13 },
   fixedAction: { backgroundColor: COLORS.bgSystem, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: COLORS.border },
   fixedActionInner: { width: '100%', maxWidth: 680, alignSelf: 'center', paddingHorizontal: 12, paddingTop: 10, paddingBottom: 12 },

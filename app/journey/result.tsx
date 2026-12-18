@@ -4,6 +4,7 @@ import {
   Pressable,
   SafeAreaView,
   ScrollView,
+  useWindowDimensions,
   StyleSheet,
   Text,
   View,
@@ -16,6 +17,7 @@ import { createProgressiveJourneySession } from '@/src/journey/index/progressive
 import { hasMeaningfullyBetterResults } from '@/src/journey/index/betterResults';
 import type { IndexedJourneyOption, JourneyPoint } from '@/src/journey/index/types';
 import { useNavigationStore } from '@/src/stores/navigationStore';
+import { journeyMapLayers } from '@/src/components/transitMapInitialization';
 import { TransitMap } from '@/src/components/TransitMap';
 import { JourneyModeChips } from '@/src/components/JourneyModeChips';
 import { JourneyOptionCard } from '@/src/components/JourneyOptionCard';
@@ -58,6 +60,7 @@ export default function JourneyResultScreen() {
   const { t, i18n } = useTranslation();
   const language = i18n.language === 'en' ? 'en' : 'zh';
   const router = useRouter();
+  const { height } = useWindowDimensions();
   const params = useLocalSearchParams<{
     fromLat: string;
     fromLng: string;
@@ -112,7 +115,15 @@ export default function JourneyResultScreen() {
     setShowRouteMap(false);
     setPolicy('recommended');
 
-    const session = createProgressiveJourneySession(fromPoint, toPoint, 'recommended');
+    const session = createProgressiveJourneySession(fromPoint, toPoint, 'recommended', {
+      isActive: () => generation === generationRef.current,
+      onUpdate: updated => {
+        if (generation !== generationRef.current) return;
+        setDisplayedOptions(current => current.some(row => row.id === updated.id)
+          ? current.map(row => row.id === updated.id ? updated : row)
+          : current);
+      },
+    });
     void (async () => {
       let initial: IndexedJourneyOption[];
       try {
@@ -135,7 +146,8 @@ export default function JourneyResultScreen() {
       try {
         const refined = await session.refined;
         if (generation !== generationRef.current) return;
-        if (refined.length > 0) setPendingImprovedOptions(refined);
+        if (refined.length && !initial.length) setDisplayedOptions(refined);
+        else if (refined.length) setPendingImprovedOptions(refined);
       } catch {
         // Background refinement never removes already displayed Stage-1 routes.
       } finally {
@@ -177,8 +189,8 @@ export default function JourneyResultScreen() {
       addHub(option.boardHub);
       addHub(option.alightHub);
       for (const leg of option.itinerary.legs) {
-        if (!labels.has(leg.fromHubId)) labels.set(leg.fromHubId, { en: leg.fromName, zh: leg.fromName });
-        if (!labels.has(leg.toHubId)) labels.set(leg.toHubId, { en: leg.toName, zh: leg.toName });
+        if (!labels.has(leg.fromHubId)) labels.set(leg.fromHubId, { en: leg.fromName, zh: leg.fromNameTc || leg.fromName });
+        if (!labels.has(leg.toHubId)) labels.set(leg.toHubId, { en: leg.toName, zh: leg.toNameTc || leg.toName });
       }
     }
     return labels;
@@ -209,8 +221,12 @@ export default function JourneyResultScreen() {
       provider: option.boardProvider,
       route: option.boardRoute,
       stopId: option.boardStopId,
+      bound: option.boardBound,
       name: hubName(option.boardHub.id) || option.boardHub.name_en,
     });
+    if (option.boardRouteVariant) query.set('variant', option.boardRouteVariant);
+    const fromSeq = option.itinerary.legs[0]?.fromSeq;
+    if (option.boardProvider === 'GMB' && fromSeq != null) query.set('stopSeq', String(fromSeq + 1));
     router.push(`/journey/stop-eta?${query.toString()}` as never);
   };
 
@@ -248,18 +264,8 @@ export default function JourneyResultScreen() {
     }
   };
 
-  const mapPoints = selected
-    ? selected.geometry.map((point, index) => ({
-        id: `${selected.id}:point:${index}`,
-        lat: point.lat,
-        lng: point.lng,
-        label: point.label,
-        kind: point.kind === 'walk' ? 'stop' as const : point.kind,
-      }))
-    : [
-        { id: 'journey-start', ...fromPoint, kind: 'start' as const },
-        { id: 'journey-end', ...toPoint, kind: 'end' as const },
-      ];
+  const mapLayers = useMemo(() => selected ? journeyMapLayers(selected.id, selected.geometry)
+    : { points: [], paths: [] }, [selected]);
 
   const center = selected
     ? selected.geometry[Math.floor(selected.geometry.length / 2)] || fromPoint
@@ -280,6 +286,14 @@ export default function JourneyResultScreen() {
             {fromPoint.name} → {toPoint.name}
           </Text>
         </View>
+        {selected ? (
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: showRouteMap }}
+            style={styles.mapToggle} onPress={() => setShowRouteMap(value => !value)}>
+            <Text style={styles.mapToggleText}>
+              {showRouteMap ? t('journey.hideRouteMap') : t('journey.viewRouteMap')}
+            </Text>
+          </Pressable>
+        ) : null}
         {navigationActive ? (
           <Pressable style={styles.liveButton} onPress={() => setNavigationVisible(true)}>
             <Text style={styles.liveButtonText}>{t('navigation.open')}</Text>
@@ -287,6 +301,21 @@ export default function JourneyResultScreen() {
         ) : null}
       </View>
 
+      {showRouteMap && selected ? (
+        <View style={styles.mapWrap}>
+          <TransitMap
+            center={center}
+            points={mapLayers.points}
+            paths={mapLayers.paths}
+            height={Math.min(270, Math.round(height * 0.32))}
+          />
+          <Text style={styles.mapNote}>
+            {selected.walkingMeters > 0 && selected.walkingSource === 'routed'
+              ? language === 'en' ? 'Dashed lines show walking paths. Solid lines connect stops.' : '虛線為步行路徑，實線連接沿途車站。'
+              : t('journey.approximateGeometry')}
+          </Text>
+        </View>
+      ) : null}
       {initialLoading ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={COLORS.hkRed} />
@@ -334,7 +363,7 @@ export default function JourneyResultScreen() {
               </Text>
             </View>
 
-            {ranked.length === 0 ? (
+            {ranked.length === 0 && refining ? null : ranked.length === 0 ? (
               <View style={styles.emptyCard}>
                 <Text style={styles.emptyTitle}>{t('journey.noResult')}</Text>
                 <Text style={styles.emptyText}>{t('journey.noResultHelp')}</Text>
@@ -360,30 +389,6 @@ export default function JourneyResultScreen() {
               ))
             )}
 
-            {selected ? (
-              <Pressable style={styles.mapToggle} onPress={() => setShowRouteMap((value) => !value)}>
-                <Text style={styles.mapToggleText}>
-                  {showRouteMap ? t('journey.hideRouteMap') : t('journey.viewRouteMap')}
-                </Text>
-                <Text style={styles.mapToggleArrow}>{showRouteMap ? '⌃' : '⌄'}</Text>
-              </Pressable>
-            ) : null}
-
-            {showRouteMap && selected ? (
-              <View style={styles.mapWrap}>
-                <TransitMap
-                  center={center}
-                  points={mapPoints}
-                  paths={[{ id: selected.id, points: selected.geometry, color: COLORS.hkRed }]}
-                  height={270}
-                />
-                <Text style={styles.mapNote}>
-                  {selected.walkingSource === 'routed'
-                    ? language === 'en' ? 'Walking sections follow the pedestrian road network.' : '步行部分按行人道路網絡顯示。'
-                    : t('journey.approximateGeometry')}
-                </Text>
-              </View>
-            ) : null}
           </View>
         </ScrollView>
       )}
@@ -440,9 +445,8 @@ const styles = StyleSheet.create({
   emptyCard: { margin: 14, padding: 20, borderRadius: 15, backgroundColor: COLORS.bgCard, borderWidth: 1, borderColor: COLORS.border },
   emptyTitle: { color: COLORS.textPrimary, fontSize: 15, fontWeight: '700' },
   emptyText: { color: COLORS.textSecondary, fontSize: 11, lineHeight: 17, marginTop: 6 },
-  mapToggle: { marginHorizontal: 12, marginTop: 2, minHeight: 46, borderRadius: 13, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.bgCard, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  mapToggleText: { color: COLORS.textPrimary, fontSize: 12, fontWeight: '700' },
-  mapToggleArrow: { color: COLORS.textSecondary, fontSize: 16 },
-  mapWrap: { marginHorizontal: 12, marginTop: 8 },
+  mapToggle: { minHeight: 36, borderRadius: 11, backgroundColor: '#E7F6F3', paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' },
+  mapToggleText: { color: COLORS.jade, fontSize: 12, fontWeight: '700' },
+  mapWrap: { width: '100%', maxWidth: 680, alignSelf: 'center', paddingHorizontal: 12, paddingTop: 6 },
   mapNote: { color: COLORS.textTertiary, fontSize: 9, lineHeight: 13, marginTop: 5, marginHorizontal: 4 },
 });

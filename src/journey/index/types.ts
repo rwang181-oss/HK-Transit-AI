@@ -34,6 +34,10 @@ export interface IndexedRoute {
   route: string;
   bound: 'O' | 'I';
   routeVariant?: string;
+  /** Weekday mask (Monday first), first and last origin departures in HK minutes. */
+  windows?: [number, number, number][];
+  names?: [string, string, string, string];
+  stopOverrides?: Record<number, string>;
   hubs: string[];
   cumulativeMinutes: number[];
 }
@@ -71,6 +75,10 @@ export interface IndexedJourneyLeg {
   route: string;
   bound: 'O' | 'I';
   routeVariant?: string;
+  fromSeq?: number;
+  toSeq?: number;
+  fromNameTc?: string;
+  toNameTc?: string;
   fromHubId: string;
   toHubId: string;
   fromName: string;
@@ -138,6 +146,7 @@ export interface FastPlannerStats {
 }
 
 export interface FastPlannerOptions {
+  nowMs?: number;
   maxResults?: number;
   maxHubCandidates?: number;
   maxTransferExpansions?: number;

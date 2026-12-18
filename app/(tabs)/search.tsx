@@ -1,11 +1,15 @@
-import { useMemo, useEffect } from 'react';
+import { useMemo, useEffect, useState } from 'react';
 import { View, Text, ScrollView, Pressable, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useRouteCatalogStore } from '@/src/stores/routeCatalogStore';
+import { parseKmbServiceType } from '@/src/journey/providers/kmbServiceVariant';
+import { railLineName } from '@/src/journey/providers/routeDisplay';
 import { SearchBar } from '@/src/components/SearchBar';
 import { searchRouteCatalog, type RouteCatalogEntry } from '@/src/journey/search/routeCatalog';
 import { COLORS } from '@/src/utils/constants';
+
+const PAGE_SIZE = 30;
 
 export default function SearchScreen() {
   const { t, i18n } = useTranslation();
@@ -22,8 +26,10 @@ export default function SearchScreen() {
     void load();
   }, [load]);
 
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  useEffect(() => setLimit(PAGE_SIZE), [query]);
   const filteredRoutes = useMemo(() => {
-    return searchRouteCatalog(entries, query);
+    return searchRouteCatalog(entries, query, Infinity);
   }, [entries, query]);
 
   const handleRoutePress = (item: RouteCatalogEntry) => {
@@ -40,7 +46,9 @@ export default function SearchScreen() {
     <View style={styles.container}>
       <SearchBar value={query} onChangeText={setQuery} />
       {loaded && Object.keys(errors).length > 0 && (
-        <Text style={styles.partialWarning}>{t('search.partialData')}</Text>
+        <Pressable accessibilityRole="button" onPress={() => void load()}>
+          <Text style={styles.partialWarning}>{t('search.partialData')} · {t('common.retry')}</Text>
+        </Pressable>
       )}
       {!loaded ? (
         <View style={styles.center}>
@@ -51,8 +59,8 @@ export default function SearchScreen() {
           <Text style={styles.emptyText}>{t('search.noResults')}</Text>
         </View>
       ) : (
-        <ScrollView style={styles.list}>
-          {filteredRoutes.map((item, i) => {
+        <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
+          {filteredRoutes.slice(0, limit).map((item) => {
             const dest = isEN ? item.dest_en : item.dest_tc;
             const orig = isEN ? item.orig_en : item.orig_tc;
             return (
@@ -76,6 +84,12 @@ export default function SearchScreen() {
                       {dest || '—'}
                     </Text>
                   </View>
+                  {item.provider === 'MTR' && (
+                    <Text style={styles.providerBadge}>{railLineName(item.publicRoute, isEN)}</Text>
+                  )}
+                  {item.provider === 'KMB' && item.routeVariant && (
+                    <Text style={styles.providerBadge}>{t('search.special', { number: parseKmbServiceType(item.routeVariant) })}</Text>
+                  )}
                   <Text style={styles.routeOrigin} numberOfLines={1}>
                     {orig || '—'}
                   </Text>
@@ -83,6 +97,11 @@ export default function SearchScreen() {
               </Pressable>
             );
           })}
+          {filteredRoutes.length > limit && (
+            <Pressable accessibilityRole="button" onPress={() => setLimit(value => value + PAGE_SIZE)} style={styles.routeItem}>
+              <Text style={styles.routeDest}>{t('search.more')} ({limit}/{filteredRoutes.length})</Text>
+            </Pressable>
+          )}
         </ScrollView>
       )}
     </View>

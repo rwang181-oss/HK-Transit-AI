@@ -1,3 +1,4 @@
+import { createKmbServiceVariant } from '../providers/kmbServiceVariant';
 import type { RouteStopLink, Stop } from '@/src/journey/providers/types';
 
 export interface KmbTopology {
@@ -61,6 +62,8 @@ export function parseKmbTopology(value: unknown): KmbTopology | null {
       return {
         route: String(link.route || ''),
         bound: link.bound === 'I' ? 'I' as const : 'O' as const,
+        routeVariant: typeof link.routeVariant === 'string'
+          ? link.routeVariant : createKmbServiceVariant(Number(link.service_type)),
         seq: toFiniteNumber(link.seq),
         stopId: String(link.stopId || link.stop || ''),
         provider: 'KMB' as const,

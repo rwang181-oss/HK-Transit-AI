@@ -25,39 +25,11 @@ for (const rs of data.routeStops) {
 }
 for (const links of routeStopIndex.values()) links.sort((a, b) => a.seq - b.seq);
 
-function completeRouteDirections(): Route[] {
-  const routeMeta = new Map<string, Route>();
-  for (const route of data.routes) routeMeta.set(route.route, route);
-  const result: Route[] = [];
-  const seen = new Set<string>();
-
-  for (const key of routeStopIndex.keys()) {
-    const [routeCode, boundValue] = key.split(':');
-    const bound = boundValue as 'O' | 'I';
-    const meta = routeMeta.get(routeCode);
-    if (!meta) continue;
-    const id = `${routeCode}:${bound}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    result.push({
-      ...meta,
-      route: routeCode,
-      bound,
-      orig_en: bound === 'O' ? meta.orig_en : meta.dest_en,
-      orig_tc: bound === 'O' ? meta.orig_tc : meta.dest_tc,
-      dest_en: bound === 'O' ? meta.dest_en : meta.orig_en,
-      dest_tc: bound === 'O' ? meta.dest_tc : meta.orig_tc,
-      provider: 'CTB',
-    });
-  }
-  return result;
-}
-
 export const ctbProvider: TransitProvider = {
   id: 'CTB',
 
   async fetchRoutes(): Promise<Route[]> {
-    return completeRouteDirections();
+    return data.routes.map(route => ({ ...route, provider: 'CTB' as const }));
   },
 
   async fetchStops(): Promise<Stop[]> {

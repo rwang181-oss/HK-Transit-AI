@@ -2,10 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
+import { loadTransitNetwork } from '@/src/journey/index/loader';
+import { fetchGmbStopEta } from '@/src/journey/providers/gmbParser';
+import { fetchJson } from '@/src/journey/providers/http';
 import { getProvider } from '@/src/journey/providers';
 import type { ETA, ProviderId } from '@/src/journey/providers/types';
 import { formatPublicRouteCode } from '@/src/journey/providers/routeDisplay';
 import {
+  indexedRouteDirection,
   loadRouteDirection,
   loadStopEta,
   filterStopEtaByBound,
@@ -42,9 +46,8 @@ export default function RouteDetailScreen() {
   const publicRouteCode = isProviderId(provider) ? formatPublicRouteCode(provider, routeCode) : routeCode;
   const isEN = i18n.language === 'en';
   const [stops, setStops] = useState<RouteDirectionStop[]>([]);
-  const [expandedStopKey, setExpandedStopKey] = useState<string | null>(null);
-  const [etas, setEtas] = useState<Record<string, ETA[]>>({});
-  const [etaErrors, setEtaErrors] = useState<Record<string, boolean>>({});
+  const [expandedStop, setExpandedStop] = useState<RouteDirectionStop | null>(null);
+  const [arrival, setArrival] = useState<{ key: string; rows?: ETA[]; failed?: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const scrollViewRef = useRef<ScrollView>(null);
@@ -59,10 +62,20 @@ export default function RouteDetailScreen() {
     let active = true;
     setLoading(true);
     setLoadError(false);
-    void getProvider(provider)
-      .then((transitProvider) => loadRouteDirection(transitProvider, routeCode, bound, routeVariant))
+    const loadStops = async () => {
+      if (typeof document !== 'undefined') {
+        const index = await loadTransitNetwork().catch(() => null);
+        const local = index && indexedRouteDirection(index, provider, routeCode, bound, routeVariant);
+        if (local?.length) return local;
+      }
+      return loadRouteDirection(await getProvider(provider), routeCode, bound, routeVariant);
+    };
+    void loadStops()
       .then((rows) => {
-        if (active) setStops(rows);
+        if (active) {
+          setStops(rows);
+          setLoadError(!rows.length);
+        }
       })
       .catch(() => {
         if (active) setLoadError(true);
@@ -73,54 +86,41 @@ export default function RouteDetailScreen() {
     return () => { active = false; };
   }, [provider, routeCode, bound, routeVariant]);
 
-  const toggleStop = async (stopId: string) => {
-    if (!isProviderId(provider) || !routeCode || !bound) return;
-    const stopKey = getRouteStopStateKey(provider, routeCode, bound, stopId, routeVariant);
-    if (expandedStopKey === stopKey) {
-      setExpandedStopKey(null);
-      return;
-    }
-    setExpandedStopKey(stopKey);
-    if (etas[stopKey]) return;
-    setEtaErrors((current) => {
-      if (!current[stopKey]) return current;
-      const next = { ...current };
-      delete next[stopKey];
-      return next;
-    });
-
-    try {
-      const transitProvider = await getProvider(provider);
-      const rows = await loadStopEta(transitProvider, stopId, routeCode, routeVariant);
-      setEtas((current) => ({ ...current, [stopKey]: filterStopEtaByBound(rows, bound) }));
-      setEtaErrors((current) => {
-        if (!current[stopKey]) return current;
-        const next = { ...current };
-        delete next[stopKey];
-        return next;
-      });
-    } catch {
-      setEtaErrors((current) => ({ ...current, [stopKey]: true }));
-    }
-  };
+  useEffect(() => {
+    const saved = stops.find(({stop}) => stop.stopId === savedStopId);
+    setExpandedStop(saved || null);
+  }, [stops, savedStopId]);
 
   useEffect(() => {
-    if (!savedStopId || !isProviderId(provider) || !routeCode || !bound || !stops.some(({ stop }) => stop.stopId === savedStopId)) return;
-    const stopKey = getRouteStopStateKey(provider, routeCode, bound, savedStopId, routeVariant);
-    setExpandedStopKey(stopKey);
-    if (etas[stopKey] || etaErrors[stopKey]) return;
-
+    if (!expandedStop || !isProviderId(provider) || !routeCode || !bound) return;
+    const { stopId, seq } = expandedStop.link;
+    const key = getRouteStopStateKey(provider, routeCode, bound, stopId, routeVariant) + ':' + seq;
     let active = true;
-    void getProvider(provider)
-      .then((transitProvider) => loadStopEta(transitProvider, savedStopId, routeCode, routeVariant))
-      .then((rows) => {
-        if (active) setEtas((current) => ({ ...current, [stopKey]: filterStopEtaByBound(rows, bound) }));
-      })
-      .catch(() => {
-        if (active) setEtaErrors((current) => ({ ...current, [stopKey]: true }));
-      });
-    return () => { active = false; };
-  }, [bound, etas, etaErrors, provider, routeCode, routeVariant, savedStopId, stops]);
+    let inFlight = false;
+    const refresh = async () => {
+      if (inFlight || (typeof document !== 'undefined' && document.hidden)) return;
+      inFlight = true;
+      try {
+        const rows = provider === 'GMB'
+          ? await fetchGmbStopEta(fetchJson, routeCode, stopId, seq)
+          : await loadStopEta(await getProvider(provider), stopId, routeCode, routeVariant);
+        if (active) setArrival({ key, rows: filterStopEtaByBound(rows, bound) });
+      } catch {
+        if (active) setArrival({ key, failed: true });
+      } finally {
+        inFlight = false;
+      }
+    };
+    setArrival(null);
+    void refresh();
+    const timer = setInterval(refresh, 30_000);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [bound, expandedStop, provider, routeCode, routeVariant]);
 
   return (
     <View style={styles.container}>
@@ -131,23 +131,24 @@ export default function RouteDetailScreen() {
         <View style={styles.center}><Text style={styles.message}>{t('search.providerUnavailable')}</Text></View>
       ) : (
         <ScrollView ref={scrollViewRef} style={styles.list}>
-          {stops.map(({ link, stop }) => {
+          {stops.map((row) => {
+            const { link, stop } = row;
             const stopKey = isProviderId(provider) && routeCode && bound
-              ? getRouteStopStateKey(provider, routeCode, bound, stop.stopId, routeVariant)
+              ? getRouteStopStateKey(provider, routeCode, bound, stop.stopId, routeVariant) + ':' + link.seq
               : stop.stopId;
-            const expanded = expandedStopKey === stopKey;
-            const stopEtas = etas[stopKey];
+            const expanded = expandedStop === row;
+            const stopEtas = arrival?.key === stopKey ? arrival.rows : undefined;
             const stopName = isEN ? stop.name_en : stop.name_tc;
             return (
               <Pressable
                 key={`${link.stopId}-${link.seq}`}
                 style={styles.stopRow}
                 onLayout={(event) => {
-                  if (stop.stopId === savedStopId) {
+                  if (stop.stopId === savedStopId && expanded) {
                     scrollViewRef.current?.scrollTo({ y: event.nativeEvent.layout.y, animated: true });
                   }
                 }}
-                onPress={() => void toggleStop(stop.stopId)}
+                onPress={() => setExpandedStop(expanded ? null : row)}
               >
                 <View style={styles.stopHeader}>
                   <Text style={styles.sequence}>{link.seq}</Text>
@@ -155,7 +156,7 @@ export default function RouteDetailScreen() {
                 </View>
                 {expanded && (
                   <View style={styles.etaPanel}>
-                    {etaErrors[stopKey] ? (
+                    {arrival?.key === stopKey && arrival.failed ? (
                       <Text style={styles.etaError}>{t('eta.loadError')}</Text>
                     ) : !stopEtas ? (
                       <Text style={styles.etaText}>{t('home.loading')}</Text>

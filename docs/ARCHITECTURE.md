@@ -11,9 +11,11 @@ Network requests are limited to public data sources:
 - Green Minibus ETA
 - MTR next-train data
 - Hong Kong Observatory current weather
-- Nominatim place search
+- Nominatim address lookup on explicit submission and reverse lookup after moving the map
+- Pedestrian routes from Valhalla
+- [OpenStreetMap](https://www.openstreetmap.org/copyright) raster tiles for the visible web map, using normal browser caching. Follow the [tile usage policy](https://operations.osmfoundation.org/policies/tiles/) and arrange a suitable provider before high-volume use.
 
-Static CTB/GMB/MTR topology is refreshed at maintenance/build time and bundled with the app.
+[Operator and government snapshots](DATA_REFRESH.md) supply the compact web index. The first focused location field requests station names and landmarks. Route lookup and planning reuse these rows and load the ordered services separately. Other addresses and live arrivals depend on external services.
 
 ## Main data flow
 

@@ -1,3 +1,5 @@
+import type { ETA } from './types';
+
 export interface GmbEtaFilter {
   routeId?: string;
   routeSeq?: number;
@@ -46,4 +48,23 @@ export function parseGmbEtaResponse(
     }
   }
   return result;
+}
+
+// A loop can visit the same pole twice. Query the actual position in the
+// selected direction, and reject stale stop lists after a route change.
+export async function fetchGmbStopEta(
+  request: (url: string) => Promise<unknown>, route: string, stopId: string, stopSeq: number
+): Promise<ETA[]> {
+  const key = /~(\d+)-([OI])$/.exec(route);
+  if (!key || !Number.isSafeInteger(stopSeq) || stopSeq < 1) return [];
+  const [, routeId, bound] = key;
+  const routeSeq = bound === 'I' ? 2 : 1;
+  const response = await request(
+    'https://data.etagmb.gov.hk/eta/route-stop/' + routeId + '/' + routeSeq + '/' + stopSeq
+  ) as { data?: { stop_id?: number | string } };
+  if (response?.data?.stop_id != null && String(response.data.stop_id) !== stopId) return [];
+  return parseGmbEtaResponse(response, { routeId, routeSeq, stopSeq }).map(row => ({
+    route, bound: bound === 'I' ? 'I' : 'O', stopId, eta: row.eta, provider: 'GMB',
+    remark_en: row.remarks_en, remark_tc: row.remarks_tc,
+  }));
 }

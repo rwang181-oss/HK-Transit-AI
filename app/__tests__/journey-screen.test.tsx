@@ -143,6 +143,57 @@ describe('JourneyScreen origin input', () => {
     act(() => renderer!.unmount());
   });
 
+  it('ignores a late location response when a user has since typed an origin', async () => {
+    let renderer: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(<JourneyScreen />); });
+    await act(async () => {
+      const location = renderer!.root.findAll(node => node.props.accessibilityLabel === 'journey.myLocation')[0];
+      const pending = location.props.onPress();
+      renderer!.root.findAllByType(TextInput)[0].props.onChangeText('旺角');
+      await pending;
+    });
+    expect(renderer!.root.findAllByType(TextInput)[0].props.value).toBe('旺角');
+    act(() => renderer!.unmount());
+  });
+
+  it('removes previous suggestions while the next query is pending', async () => {
+    mockSearchAny.mockResolvedValueOnce([{id:'h',name:'旺角站',kind:'hub',lat:22.32,lng:114.17}] as never);
+    let renderer: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(<JourneyScreen />); });
+    const type = (value:string) => renderer!.root.findAllByType(TextInput)[1].props.onChangeText(value);
+    act(() => { type('旺角'); });
+    await act(async () => { jest.advanceTimersByTime(500); });
+    expect(JSON.stringify(renderer!.toJSON())).toContain('旺角站');
+    act(() => { type('中環'); });
+    expect(JSON.stringify(renderer!.toJSON())).not.toContain('旺角站');
+    act(() => renderer!.unmount());
+  });
+
+  it('keeps station suggestions after submitting an address when the network is down', async () => {
+    mockSearchAny.mockResolvedValueOnce([{id:'h',name:'旺角站',kind:'hub',lat:22.32,lng:114.17}] as never)
+      .mockRejectedValueOnce(new Error('offline'));
+    let renderer: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(<JourneyScreen />); });
+    const field = () => renderer!.root.findAllByType(TextInput)[1];
+    act(() => { field().props.onChangeText('旺角'); });
+    await act(async () => { jest.advanceTimersByTime(150); });
+    act(() => { field().props.onSubmitEditing(); });
+    await act(async () => { jest.advanceTimersByTime(100); });
+    expect(JSON.stringify(renderer!.toJSON())).toContain('旺角站');
+    act(() => renderer!.unmount());
+  });
+
+  it('offers place matches alongside a possible bus number', async () => {
+    mockSearchAny.mockResolvedValueOnce([{id:'p',name:'K11 MUSEA',kind:'place',lat:22.3,lng:114.17}] as never);
+    let renderer: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(<JourneyScreen />); });
+    act(() => { renderer!.root.findAllByType(TextInput)[1].props.onChangeText('K11'); });
+    await act(async () => { jest.advanceTimersByTime(150); });
+    expect(JSON.stringify(renderer!.toJSON())).toContain('search.findRoute');
+    expect(JSON.stringify(renderer!.toJSON())).toContain('K11 MUSEA');
+    act(() => renderer!.unmount());
+  });
+
   it('does not request location until the user taps My location', () => {
     let renderer: TestRenderer.ReactTestRenderer;
     act(() => {

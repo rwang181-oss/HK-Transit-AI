@@ -4,7 +4,7 @@
 
 **為香港行人而設的本地優先、繁體中文／英文舒適出行助手。**
 
-HK Transit AI combines walking estimates, public transport topology, live arrival checks, Hong Kong weather context and foreground GPS speed recalibration. It compares five route preferences: comfort pick, fastest, less sun, less rain and more indoor travel.
+HK Transit AI combines walking estimates, public transport topology, live arrival checks, Hong Kong weather context and foreground GPS speed recalibration. It compares recommended routes, direct routes, routes with at most one transfer, fastest journeys and options with less walking.
 
 > This handoff is a web MVP and iOS-ready core—not a finished App Store binary. Read [`HANDOFF.md`](HANDOFF.md) and [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) before deployment.
 
@@ -26,7 +26,7 @@ HK Transit AI combines walking estimates, public transport topology, live arriva
 
 ```bash
 npm install
-npm run data:refresh   # required before production deployment
+# For updated snapshots, see docs/DATA_REFRESH.md
 npm run verify
 npm run build:web
 ```
@@ -71,10 +71,10 @@ scripts/
 
 ## Important limitations
 
-- Walking route lines are waypoint approximations, not turn-by-turn pedestrian paths.
+- Transit lines on the map connect successive stops. Pedestrian routing falls back to a distance estimate when unavailable.
 - Covered, shaded and indoor values are transparent proxy estimates until verified segment data is installed.
-- The included GMB snapshot is legacy and must be refreshed before production use.
-- MTR station coordinates still depend on cross-provider name merging where possible.
+- The local index includes MTR coordinates and selected places from the Lands Department. It requires a data refresh when stations or routes change.
+- Matched bus service hours and segment times are estimates. See [data sources and refresh steps](docs/DATA_REFRESH.md).
 - Live journey tracking is foreground-only.
 - Native iOS currently falls back to opening Apple Maps; the native MapKit adapter is a documented next step.
 

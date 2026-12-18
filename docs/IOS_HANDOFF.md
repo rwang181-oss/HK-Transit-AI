@@ -16,7 +16,7 @@ This update intentionally keeps web-specific behaviour behind platform boundarie
 Before App Store submission, split the map boundary into platform files:
 
 ```text
-TransitMap.web.tsx      Leaflet + CARTO tiles
+TransitMap.web.tsx      Leaflet + OpenStreetMap tiles
 TransitMap.ios.tsx      Apple MapKit through a maintained React Native adapter
 TransitMap.android.tsx  Android map implementation
 ```

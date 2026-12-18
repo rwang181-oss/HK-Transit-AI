@@ -1,7 +1,11 @@
 import type { JourneyPolicy } from '../model/types';
 import type { ProviderId } from '../providers/types';
+import { createRequestCache } from '../../utils/requestCache';
+import { fetchGmbStopEta } from '../providers/gmbParser';
+import { mtrDepartureTime } from '../providers/mtrTime';
+import { parseKmbServiceType } from '../providers/kmbServiceVariant';
 import { selectDepartureEstimate } from '../realtime/departureSelector';
-import { loadJourneyIndex } from './loader';
+import { loadTransitNetwork } from './loader';
 import { planFastJourney } from './fastPlanner';
 import {
   refineJourneyOptions,
@@ -26,7 +30,7 @@ interface LightweightEtaRow {
 }
 
 interface EtaProviderLike {
-  fetchETA(stopId: string, route: string): Promise<LightweightEtaRow[]>;
+  fetchETA(stopId: string, route: string, variant?: string): Promise<LightweightEtaRow[]>;
 }
 
 export interface ProgressiveJourneySession {
@@ -51,6 +55,8 @@ export interface ProgressivePlannerDeps {
     deps: RefineJourneyDependencies
   ) => Promise<IndexedJourneyOption[]>;
   refinementDeps?: RefineJourneyDependencies;
+  onUpdate?: RefineJourneyDependencies['onUpdate'];
+  isActive?: RefineJourneyDependencies['isActive'];
 }
 
 export interface ProductionRefinementOverrides {
@@ -84,12 +90,14 @@ async function fetchLightweightEta(
   fetchImpl: typeof fetch,
   providerId: ProviderId,
   stopId: string,
-  route: string
+  route: string,
+  variant?: string,
+  stopSeq?: number
 ): Promise<LightweightEtaRow[]> {
   if (providerId === 'KMB') {
     const payload = await fetchJsonWithTimeout(
       fetchImpl,
-      `https://data.etabus.gov.hk/v1/transport/kmb/eta/${encodeURIComponent(stopId)}/${encodeURIComponent(route)}/1`
+      `https://data.etabus.gov.hk/v1/transport/kmb/eta/${encodeURIComponent(stopId)}/${encodeURIComponent(route)}/${parseKmbServiceType(variant)}`
     ) as { data?: Array<{ eta?: string; dir?: 'O' | 'I' }> };
     return (payload.data || [])
       .filter((row) => Boolean(row.eta))
@@ -111,19 +119,19 @@ async function fetchLightweightEta(
       fetchImpl,
       `https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php?line=${encodeURIComponent(route)}&sta=${encodeURIComponent(stopId)}`
     ) as {
-      data?: Record<string, { UP?: Array<{ time?: string }>; DOWN?: Array<{ time?: string }> }>;
+      data?: Record<string, { UP?: Array<{ time?: string; valid?: string }>; DOWN?: Array<{ time?: string; valid?: string }> }>;
     };
     const block = payload.data?.[`${route}-${stopId}`];
     return [
-      ...(block?.UP || []).filter((row) => Boolean(row.time)).map((row) => ({ eta: row.time!, bound: 'O' as const })),
-      ...(block?.DOWN || []).filter((row) => Boolean(row.time)).map((row) => ({ eta: row.time!, bound: 'I' as const })),
+      ...(block?.UP || []).map(mtrDepartureTime).filter(Boolean).map((eta) => ({ eta, bound: 'O' as const })),
+      ...(block?.DOWN || []).map(mtrDepartureTime).filter(Boolean).map((eta) => ({ eta, bound: 'I' as const })),
     ];
   }
 
-  // GMB live ETA requires sourceRouteId/routeSeq/stopSeq. The compact Stage-1
-  // index intentionally does not carry that larger topology metadata yet.
-  // Falling back here is cheaper and safer than importing the 2.8 MB snapshot.
-  throw new Error('GMB ETA metadata unavailable in compact index');
+  if (providerId === 'GMB' && stopSeq) {
+    return fetchGmbStopEta(url => fetchJsonWithTimeout(fetchImpl, url), route, stopId, stopSeq);
+  }
+  throw new Error('Missing boarding sequence');
 }
 
 /**
@@ -136,6 +144,7 @@ export function createProductionRefinementDeps(
 ): RefineJourneyDependencies {
   const now = overrides.now || Date.now;
   const fetchImpl = overrides.fetchImpl || fetch;
+  const departures = createRequestCache({ now });
   const routeWalking: RefineJourneyDependencies['routeWalking'] =
     overrides.routeWalking ||
     (async (from, to) => {
@@ -148,7 +157,9 @@ export function createProductionRefinementDeps(
     route,
     bound,
     stopId,
-    walkMinutes
+    walkMinutes,
+    variant,
+    stopSeq
   ) => {
     const requestedAtMs = now();
     const fallbackHeadway = DEFAULT_WAIT_MINUTES[providerId];
@@ -164,9 +175,11 @@ export function createProductionRefinementDeps(
     if (!stopId) return unavailableFallback();
 
     try {
-      const etaRows = overrides.getProvider
-        ? await (await overrides.getProvider(providerId)).fetchETA(stopId, route)
-        : await fetchLightweightEta(fetchImpl, providerId, stopId, route);
+      // Both directions share a response. Each passenger still has a different walk to the platform.
+      const key = [providerId, route, stopId, providerId === 'MTR' ? '' : variant, stopSeq].join(':');
+      const etaRows = await departures.get(key, 15_000, async () => overrides.getProvider
+        ? (await overrides.getProvider(providerId)).fetchETA(stopId, route, variant)
+        : fetchLightweightEta(fetchImpl, providerId, stopId, route, variant, stopSeq));
       const liveMinutes = etaRows
         .filter((row) => !row.bound || row.bound === bound)
         .map((row) => Math.ceil((new Date(row.eta).getTime() - requestedAtMs) / 60_000))
@@ -191,10 +204,14 @@ export function createProgressiveJourneySession(
   policy: JourneyPolicy,
   deps: ProgressivePlannerDeps = {}
 ): ProgressiveJourneySession {
-  const loadIndex = deps.loadIndex || (() => loadJourneyIndex());
+  const loadIndex = deps.loadIndex || (() => loadTransitNetwork());
   const planFast = deps.planFast || planFastJourney;
   const refine = deps.refine || refineJourneyOptions;
-  const refinementDeps = deps.refinementDeps || createProductionRefinementDeps();
+  const refinementDeps = {
+    ...(deps.refinementDeps || createProductionRefinementDeps()),
+    ...(deps.onUpdate && { onUpdate: deps.onUpdate }),
+    ...(deps.isActive && { isActive: deps.isActive }),
+  };
 
   const indexPromise = loadIndex();
   const initial = indexPromise.then((index) => planFast(index, from, to, policy));
@@ -205,5 +222,7 @@ export function createProgressiveJourneySession(
     return refine(index, initialOptions, from, to, policy, refinementDeps);
   });
 
+  // Both promises share the index failure. A caller may stop after initial rejects.
+  void refined.catch(() => undefined);
   return { initial, refined };
 }

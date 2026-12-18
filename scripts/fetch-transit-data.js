@@ -37,10 +37,13 @@ async function getJson(url, attempt = 1) {
       signal: controller.signal,
       headers: { Accept: 'application/json' },
     });
+    if (response.status === 403 || response.status === 429) {
+      throw Object.assign(new Error('Provider request limit reached for ' + url), { stop: true });
+    }
     if (!response.ok) throw new Error(`${response.status} ${url}`);
     return await response.json();
   } catch (error) {
-    if (attempt >= RETRIES) throw error;
+    if (error.stop || attempt >= RETRIES) throw error;
     await sleep(350 * 2 ** (attempt - 1));
     return getJson(url, attempt + 1);
   } finally {
@@ -54,12 +57,8 @@ async function mapLimit(items, limit, fn) {
   const workers = Array.from({ length: limit }, async () => {
     while (index < items.length) {
       const current = index++;
-      try {
-        results[current] = await fn(items[current], current);
-      } catch (error) {
-        console.warn(`Skipped item ${current}: ${error.message}`);
-        results[current] = null;
-      }
+      // A failed request must not silently remove routes from the next release.
+      results[current] = await fn(items[current], current);
     }
   });
   await Promise.all(workers);
@@ -67,6 +66,20 @@ async function mapLimit(items, limit, fn) {
 }
 
 function writeSnapshot(name, payload) {
+  const { routes, stops, routeStops } = payload;
+  const stopIds = new Set(stops.map(stop => stop.stopId));
+  const counts = new Map();
+  for (const link of routeStops) {
+    const key = link.route + ':' + link.bound;
+    const expected = (counts.get(key) || 0) + 1;
+    if (link.seq !== expected || !stopIds.has(link.stopId)) throw new Error('Broken stop sequence ' + key);
+    counts.set(key, expected);
+  }
+  if (!routes.length || routes.length !== counts.size ||
+      routes.some(row => !(counts.get(row.route + ':' + row.bound) >= 2)) ||
+      stops.some(stop => !stop.lat || !stop.lng || !stop.name_tc)) {
+    throw new Error('Incomplete road transit data for ' + name);
+  }
   fs.writeFileSync(
     path.join(OUT_DIR, name),
     `${JSON.stringify({
@@ -77,19 +90,16 @@ function writeSnapshot(name, payload) {
   );
 }
 
-async function crawlCtb() {
-  const { data: rawRoutes = [] } = await getJson(ctbRoutesUrl);
+async function crawlCtb(readJson = getJson) {
+  const { data: rawRoutes = [] } = await readJson(ctbRoutesUrl);
   console.log(`CTB routes: ${rawRoutes.length}`);
 
   const topology = await mapLimit(rawRoutes, CONCURRENCY, async (route) => {
     const pair = {};
     for (const direction of ['outbound', 'inbound']) {
-      try {
-        const response = await getJson(ctbRouteStopUrl(route.route, direction));
-        pair[direction] = response.data || [];
-      } catch {
-        pair[direction] = [];
-      }
+      const response = await readJson(ctbRouteStopUrl(route.route, direction));
+      if (!Array.isArray(response.data)) throw new Error('Missing Citybus stop list for ' + route.route);
+      pair[direction] = response.data;
     }
     return { meta: route, pair };
   });
@@ -123,7 +133,7 @@ async function crawlCtb() {
   }
 
   const stops = await mapLimit([...stopIds], CONCURRENCY, async (stopId) => {
-    const response = await getJson(ctbStopUrl(stopId));
+    const response = await readJson(ctbStopUrl(stopId));
     const stop = response.data || {};
     return {
       stopId: String(stop.stop || stopId),
@@ -139,8 +149,31 @@ async function crawlCtb() {
   console.log(`CTB snapshot: ${routes.length} directions, ${stops.length} stops, ${routeStops.length} links`);
 }
 
-async function crawlGmb() {
-  const response = await getJson(gmbRoutesUrl);
+// Monday is bit zero. Keep one-off departures and late trips that end after midnight.
+function gmbServiceWindows(headways) {
+  const minutes = time => {
+    const [h, m] = time.split(':').map(Number);
+    return h * 60 + m;
+  };
+  const windows = [];
+  for (const row of headways || []) {
+    const mask = row.weekdays.reduce((bits, day, i) => day ? bits | (1 << i) : bits, 0);
+    if (!mask) continue;
+    const start = minutes(row.start_time);
+    let end = row.end_time ? minutes(row.end_time) : start;
+    if (end < start) end += 1440;
+    const last = windows[windows.length - 1];
+    if (last && last[0] === mask && last[1] <= start && start <= last[2] + 1) {
+      last[2] = Math.max(last[2], end);
+    } else {
+      windows.push([mask, start, end]);
+    }
+  }
+  return windows;
+}
+
+async function crawlGmb(readJson = getJson) {
+  const response = await readJson(gmbRoutesUrl);
   const regions = response?.data?.routes || {};
   const routeRequests = [];
   for (const [region, routeCodes] of Object.entries(regions)) {
@@ -149,8 +182,8 @@ async function crawlGmb() {
   console.log(`GMB route codes: ${routeRequests.length}`);
 
   const routeDetails = await mapLimit(routeRequests, 3, async ({ region, routeCode }) => {
-    const detail = await getJson(gmbRouteUrl(region, routeCode));
-    await sleep(40);
+    const detail = await readJson(gmbRouteUrl(region, routeCode));
+    if (readJson === getJson) await sleep(40);
     return { region, routeCode, variations: detail.data || [] };
   });
 
@@ -170,8 +203,8 @@ async function crawlGmb() {
   }
 
   const topologies = await mapLimit(directionRequests, 4, async (item) => {
-    const payload = await getJson(gmbRouteStopUrl(item.sourceRouteId, item.routeSeq));
-    await sleep(35);
+    const payload = await readJson(gmbRouteStopUrl(item.sourceRouteId, item.routeSeq));
+    if (readJson === getJson) await sleep(35);
     return { ...item, routeStops: payload?.data?.route_stops || [] };
   });
 
@@ -193,6 +226,7 @@ async function crawlGmb() {
       sourceRouteId: item.sourceRouteId,
       routeSeq: item.routeSeq,
       region: item.region,
+      windows: gmbServiceWindows(item.direction.headways),
     });
     for (const stop of item.routeStops) {
       const stopId = String(stop.stop_id);
@@ -214,7 +248,7 @@ async function crawlGmb() {
   }
 
   const stops = await mapLimit([...stopNames.entries()], CONCURRENCY, async ([stopId, names]) => {
-    const payload = await getJson(gmbStopUrl(stopId));
+    const payload = await readJson(gmbStopUrl(stopId));
     const wgs84 = payload?.data?.coordinates?.wgs84 || {};
     return {
       stopId,
@@ -242,11 +276,13 @@ async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   await crawlCtb();
   await crawlGmb();
-  await crawlMtr();
+  if (!process.argv.includes('--road-only')) await crawlMtr();
   console.log('Transit snapshots refreshed.');
 }
 
-main().catch((error) => {
+module.exports = { crawlCtb, crawlGmb, gmbServiceWindows };
+
+if (require.main === module) main().catch((error) => {
   console.error('FAILED:', error.stack || error.message);
   process.exit(1);
 });

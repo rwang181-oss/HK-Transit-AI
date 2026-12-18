@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Linking,
   Platform,
   Pressable,
   SafeAreaView,
@@ -12,6 +13,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useLocationStore } from '@/src/stores/locationStore';
 import { useMapPickerStore, type MapPickTarget } from '@/src/stores/mapPickerStore';
+import { addStreetTiles, ensureMapStyles } from '@/src/components/webMap';
 import { COLORS } from '@/src/utils/constants';
 
 const DEFAULT_CENTER = { lat: 22.3027, lng: 114.1772 };
@@ -21,24 +23,11 @@ function validCoordinate(value: number): boolean {
   return Number.isFinite(value) && value !== 0;
 }
 
-function ensureLeafletCss(): void {
-  if (typeof document === 'undefined') return;
-  const id = 'hk-transit-leaflet-css';
-  if (document.getElementById(id)) return;
-  const link = document.createElement('link');
-  link.id = id;
-  link.rel = 'stylesheet';
-  link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-  link.crossOrigin = 'anonymous';
-  document.head.appendChild(link);
-}
-
-async function reverseGeocode(lat: number, lng: number): Promise<string> {
+async function reverseGeocode(lat: number, lng: number, controller: AbortController): Promise<string> {
   const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
   const cached = reverseCache.get(key);
   if (cached) return cached;
 
-  const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 4_000);
   try {
     const params = new URLSearchParams({
@@ -83,8 +72,11 @@ export default function MapPickerScreen() {
   const mapContainerRef = useRef<View>(null);
   const mapRef = useRef<any>(null);
   const centerRef = useRef(DEFAULT_CENTER);
-  const requestSequence = useRef(0);
+  const lookup = useRef<AbortController | null>(null);
+  const addressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resolvedAddress = useRef('');
   const [mapReady, setMapReady] = useState(false);
+  const retryTiles = useRef<(() => void) | null>(null);
   const [mapError, setMapError] = useState(false);
   const [address, setAddress] = useState('');
   const [geocoding, setGeocoding] = useState(false);
@@ -103,13 +95,24 @@ export default function MapPickerScreen() {
     return DEFAULT_CENTER;
   }, [params.fromLat, params.fromLng, params.toLat, params.toLng, params.myLat, params.myLng, target]);
 
-  const updateAddress = useCallback(async (lat: number, lng: number) => {
-    const sequence = ++requestSequence.current;
+  const updateAddress = useCallback((lat: number, lng: number) => {
+    lookup.current?.abort();
+    if (addressTimer.current) clearTimeout(addressTimer.current);
+    // Make confirmation safe even before the next React render.
+    resolvedAddress.current = '';
+    setAddress(`${lat.toFixed(5)}, ${lng.toFixed(5)}`);
     setGeocoding(true);
-    const resolved = await reverseGeocode(lat, lng);
-    if (sequence !== requestSequence.current) return;
-    setAddress(resolved || `${lat.toFixed(5)}, ${lng.toFixed(5)}`);
-    setGeocoding(false);
+    const controller = new AbortController();
+    lookup.current = controller;
+    addressTimer.current = setTimeout(async () => {
+      const resolved = await reverseGeocode(lat, lng, controller);
+      if (controller !== lookup.current) return;
+      if (resolved) {
+        resolvedAddress.current = resolved;
+        setAddress(resolved);
+      }
+      setGeocoding(false);
+    }, 240);
   }, []);
 
   useEffect(() => {
@@ -119,7 +122,7 @@ export default function MapPickerScreen() {
 
     void (async () => {
       try {
-        ensureLeafletCss();
+        ensureMapStyles();
         const module = await import('leaflet');
         if (disposed || !mapContainerRef.current) return;
         const L = module.default || module;
@@ -134,19 +137,7 @@ export default function MapPickerScreen() {
           fadeAnimation: false,
           markerZoomAnimation: false,
         });
-        L.tileLayer(
-          'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-          {
-            subdomains: 'abcd',
-            minZoom: 10,
-            maxZoom: 20,
-            detectRetina: false,
-            updateWhenIdle: true,
-            updateWhenZooming: false,
-            keepBuffer: 1,
-            crossOrigin: true,
-          }
-        ).addTo(map);
+        retryTiles.current = addStreetTiles(L, map, failed => { if (!disposed) setMapError(failed); });
         map.on('moveend', () => {
           const centerValue = map.getCenter();
           centerRef.current = { lat: centerValue.lat, lng: centerValue.lng };
@@ -156,7 +147,7 @@ export default function MapPickerScreen() {
         map.whenReady(() => {
           if (disposed) return;
           setMapReady(true);
-          requestAnimationFrame(() => map.invalidateSize(false));
+          requestAnimationFrame(() => { if (!disposed) map.invalidateSize(false); });
           void updateAddress(center.lat, center.lng);
         });
       } catch {
@@ -169,7 +160,10 @@ export default function MapPickerScreen() {
 
     return () => {
       disposed = true;
-      requestSequence.current += 1;
+      if (addressTimer.current) clearTimeout(addressTimer.current);
+      lookup.current?.abort();
+      lookup.current = null;
+      retryTiles.current = null;
       mapRef.current = null;
       map?.remove();
     };
@@ -191,7 +185,7 @@ export default function MapPickerScreen() {
       target,
       lat,
       lng,
-      name: address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+      name: resolvedAddress.current || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
     });
     router.back();
   };
@@ -223,12 +217,17 @@ export default function MapPickerScreen() {
         ) : null}
 
         {mapError ? (
-          <View pointerEvents="none" style={styles.loadingOverlay}>
+          <View pointerEvents="box-none" style={styles.loadingOverlay}>
             <Text style={styles.loadingText}>{t('journey.mapUnavailable')}</Text>
+            {retryTiles.current && (
+              <Pressable accessibilityRole="button" style={styles.tileRetry} onPress={() => retryTiles.current?.()}>
+                <Text style={styles.retryText}>{t('common.retry')}</Text>
+              </Pressable>
+            )}
           </View>
         ) : null}
 
-        {mapReady ? (
+        {mapReady && !mapError ? (
           <View pointerEvents="none" style={styles.crosshair}>
             <View style={styles.crosshairRing} />
             <View style={styles.crosshairVertical} />
@@ -249,6 +248,10 @@ export default function MapPickerScreen() {
           </Pressable>
         </View>
 
+        <Pressable accessibilityRole="link" style={styles.attribution}
+          onPress={() => void Linking.openURL('https://www.openstreetmap.org/copyright')}>
+          <Text style={styles.credit}>© OpenStreetMap contributors</Text>
+        </Pressable>
         <View style={styles.bottomSheet}>
           <Text style={styles.addressLabel}>{t('journey.mapPickerSelectedLocation')}</Text>
           <View style={styles.addressRow}>
@@ -280,6 +283,8 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center', gap: 8,
     backgroundColor: 'rgba(244,246,248,0.9)', zIndex: 2,
   },
+  tileRetry: { backgroundColor: COLORS.hkRed, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 18 },
+  retryText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   loadingText: { color: COLORS.textSecondary, fontSize: 12, fontWeight: '600' },
   topBar: {
     position: 'absolute', top: 12, left: 12, right: 12, zIndex: 5,
@@ -292,11 +297,13 @@ const styles = StyleSheet.create({
   backText: { color: COLORS.textPrimary, fontSize: 30, lineHeight: 31, marginTop: -3 },
   locationText: { color: COLORS.jade, fontSize: 21, fontWeight: '800' },
   title: { flex: 1, textAlign: 'center', color: COLORS.textPrimary, fontSize: 15, fontWeight: '800' },
-  crosshair: { position: 'absolute', left: '50%', top: '50%', width: 46, height: 46, marginLeft: -23, marginTop: -31, zIndex: 4, alignItems: 'center', justifyContent: 'center' },
+  crosshair: { position: 'absolute', left: '50%', top: '50%', width: 46, height: 46, marginLeft: -23, marginTop: -23, zIndex: 4, alignItems: 'center', justifyContent: 'center' },
   crosshairRing: { position: 'absolute', width: 30, height: 30, borderRadius: 15, borderWidth: 2, borderColor: COLORS.hkRed, backgroundColor: 'rgba(196,18,48,0.10)' },
   crosshairVertical: { position: 'absolute', width: 2, height: 42, backgroundColor: COLORS.hkRed, borderRadius: 1 },
   crosshairHorizontal: { position: 'absolute', width: 42, height: 2, backgroundColor: COLORS.hkRed, borderRadius: 1 },
   crosshairDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: COLORS.hkRed },
+  attribution: { position: 'absolute', top: 72, right: 12, backgroundColor: '#ffffffdc', paddingHorizontal: 4 },
+  credit: { fontSize: 10, color: COLORS.textSecondary },
   bottomSheet: {
     position: 'absolute', left: 12, right: 12, bottom: 12, zIndex: 5,
     borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.97)', padding: 14,

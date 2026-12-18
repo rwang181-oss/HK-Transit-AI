@@ -1,7 +1,9 @@
-import { getRouteServiceKey, type ProviderId } from '../providers/types';
+import { journeyGeometry, rideLeg, rideServiceSequence, routeStopId, runsNear } from './itinerary';
+import type { ProviderId } from '../providers/types';
 import type { JourneyMode, JourneyPolicy } from '@/src/journey/model/types';
 import { haversineMeters } from '../graph/travelTime';
 import { applyJourneyPolicy } from '../planner/routePolicies';
+import { waitAfterWalking } from '../realtime/navigationTiming';
 import { mapWithConcurrency } from '../../utils/asyncPool';
 import type {
   IndexedHub,
@@ -50,9 +52,13 @@ export interface RefineJourneyDependencies {
     route: string,
     bound: 'O' | 'I',
     stopId: string,
-    walkMinutes: number
+    walkMinutes: number,
+    variant?: string,
+    stopSeq?: number
   ) => Promise<RefinementDepartureEstimate>;
   yieldToBrowser?: () => Promise<void>;
+  onUpdate?: (option: IndexedJourneyOption) => void;
+  isActive?: () => boolean;
 }
 
 interface NearbyHub {
@@ -84,8 +90,8 @@ function nearby(index: JourneyIndexBundle, point: JourneyPoint): NearbyHub[] {
   const gx = Math.floor(point.lng / CELL_DEGREES);
   const gy = Math.floor(point.lat / CELL_DEGREES);
   const ids = new Set<string>();
-  for (let dx = -1; dx <= 1; dx += 1) {
-    for (let dy = -1; dy <= 1; dy += 1) {
+  for (let dx = -2; dx <= 2; dx += 1) {
+    for (let dy = -2; dy <= 2; dy += 1) {
       for (const id of index.cells[`${gx + dx}:${gy + dy}`] || []) ids.add(id);
     }
   }
@@ -98,7 +104,7 @@ function nearby(index: JourneyIndexBundle, point: JourneyPoint): NearbyHub[] {
     }))
     .filter((item) => item.straightMeters <= MAX_WALK_METERS)
     .sort((a, b) => a.straightMeters - b.straightMeters)
-    .slice(0, MAX_NEARBY_HUBS);
+    .filter((item, i) => i < MAX_NEARBY_HUBS || item.hub.members.some(member => member.provider === 'MTR'));
 }
 
 function destinationServices(items: NearbyHub[]): Map<string, DestinationService[]> {
@@ -160,25 +166,6 @@ function comfortScores(): Record<JourneyMode, number> {
   ) as Record<JourneyMode, number>;
 }
 
-function rideLeg(route: IndexedRoute, fromHub: IndexedHub, toHub: IndexedHub, minutes: number): IndexedJourneyLeg {
-  return {
-    provider: route.provider,
-    route: route.route,
-    bound: route.bound,
-    routeVariant: route.routeVariant,
-    fromHubId: fromHub.id,
-    toHubId: toHub.id,
-    fromName: fromHub.name_en,
-    toName: toHub.name_en,
-    fromLat: fromHub.lat,
-    fromLng: fromHub.lng,
-    toLat: toHub.lat,
-    toLng: toHub.lng,
-    minutes,
-    kind: 'ride',
-  };
-}
-
 function buildEstimatedOption(
   index: JourneyIndexBundle,
   from: JourneyPoint,
@@ -196,24 +183,15 @@ function buildEstimatedOption(
   const transferWaitMinutes = transfers * TRANSFER_WAIT_MINUTES;
   const walkToStationMeters = Math.round(state.walkToMeters * WALK_FACTOR);
   const walkFromStationMeters = Math.round(destination.straightMeters * WALK_FACTOR);
-  const walkToStationMin = Math.max(2, walkToStationMeters / WALK_METERS_PER_MINUTE);
-  const walkFromStationMin = Math.max(2, walkFromStationMeters / WALK_METERS_PER_MINUTE);
+  const walkToStationMin = walkToStationMeters ? Math.max(1, walkToStationMeters / WALK_METERS_PER_MINUTE) : 0;
+  const walkFromStationMin = walkFromStationMeters ? Math.max(1, walkFromStationMeters / WALK_METERS_PER_MINUTE) : 0;
   const walkingMeters = walkToStationMeters + walkFromStationMeters;
   const walkingMinutes = walkToStationMin + walkFromStationMin;
   const totalMinutes = Math.round(walkingMinutes + rideMinutesValue + waitMin + transferWaitMinutes);
   const nowMs = Date.now();
   const firstRoute = index.routes[state.routeKeys[0]];
-  const boardStopId = state.boardHub.members.find((member) => member.provider === firstLeg.provider)?.stopId || '';
-  const geometry = [
-    { lat: from.lat, lng: from.lng, kind: 'start' as const, label: from.name },
-    { lat: state.boardHub.lat, lng: state.boardHub.lng, kind: 'stop' as const, label: state.boardHub.name_en },
-    ...legs.slice(0, -1).flatMap((leg) => {
-      const hub = index.hubById.get(leg.toHubId);
-      return hub ? [{ lat: hub.lat, lng: hub.lng, kind: 'stop' as const, label: hub.name_en }] : [];
-    }),
-    { lat: destination.hub.lat, lng: destination.hub.lng, kind: 'stop' as const, label: destination.hub.name_en },
-    { lat: to.lat, lng: to.lng, kind: 'end' as const, label: to.name },
-  ];
+  const boardStopId = routeStopId(firstRoute, firstLeg.fromSeq!, state.boardHub);
+  const geometry = journeyGeometry(index, from, to, legs);
 
   return {
     id: `refined-${state.routeKeys.join('-')}-${destination.hub.id}-${ordinal}`,
@@ -231,8 +209,8 @@ function buildEstimatedOption(
     waitMin,
     waitStatus: 'estimated',
     catchable: true,
-    nextBusMin: waitMin,
-    departureAtMs: nowMs + waitMin * 60_000,
+    nextBusMin: walkToStationMin + waitMin,
+    departureAtMs: nowMs + (walkToStationMin + waitMin) * 60_000,
     fallbackHeadwayMinutes: waitMin,
     itinerary: {
       totalMinutes: Math.round(rideMinutesValue),
@@ -256,10 +234,7 @@ function buildEstimatedOption(
 }
 
 function serviceSignature(option: IndexedJourneyOption): string {
-  return option.itinerary.legs
-    .filter((leg) => leg.kind === 'ride')
-    .map((leg) => getRouteServiceKey(leg.provider, leg.route, leg.bound, leg.routeVariant))
-    .join('>');
+  return rideServiceSequence(option.itinerary.legs);
 }
 
 function optionSignature(option: IndexedJourneyOption): string {
@@ -308,11 +283,19 @@ async function discoverIndexedCandidates(
 ): Promise<IndexedJourneyOption[]> {
   const boardHubs = nearby(index, from);
   const destinations = destinationServices(nearby(index, to));
+  const nowMs = Date.now();
   const queue: RouteState[] = [];
+  const railQueue: RouteState[] = [];
+  const enqueue = (state: RouteState) => {
+    // Finish rail interchanges before a busy roadside hub consumes the search budget.
+    (index.routes[state.routeKey].provider === 'MTR' ? railQueue : queue).push(state);
+  };
   for (const board of boardHubs) {
     for (const service of board.hub.services) {
-      if (!index.routes[service.routeKey]) continue;
-      queue.push({
+      const route = index.routes[service.routeKey];
+      const boarding = nowMs + board.straightMeters * WALK_FACTOR / WALK_METERS_PER_MINUTE * 60_000;
+      if (!route || !runsNear(route, service.seq, boarding)) continue;
+      enqueue({
         routeKey: service.routeKey,
         currentSeq: service.seq,
         boardHub: board.hub,
@@ -329,8 +312,11 @@ async function discoverIndexedCandidates(
   let expansions = 0;
   let ordinal = 0;
 
-  while (queue.length > 0 && expansions < MAX_ROUTE_EXPANSIONS) {
-    const state = queue.shift()!;
+  // The limit bounds new states, not processing of the ones already queued.
+  let railCursor = 0;
+  let cursor = 0;
+  while (railCursor < railQueue.length || cursor < queue.length) {
+    const state = railQueue[railCursor] ? railQueue[railCursor++] : queue[cursor++];
     const stateKey = `${state.boardHub.id}|${state.routeKeys.join('>')}|${state.currentSeq}`;
     if (visited.has(stateKey)) continue;
     visited.add(stateKey);
@@ -338,7 +324,7 @@ async function discoverIndexedCandidates(
     if (!route) continue;
 
     const destination = destinationAfter(destinations.get(state.routeKey), state.currentSeq);
-    if (destination) {
+    if (destination && destination.hub.id !== state.boardHub.id && destination.hub.id !== route.hubs[state.currentSeq]) {
       const minutes = routeMinutes(route, state.currentSeq, destination.seq);
       if (Number.isFinite(minutes)) {
         const fromHub = index.hubById.get(route.hubs[state.currentSeq]);
@@ -349,14 +335,14 @@ async function discoverIndexedCandidates(
             to,
             state,
             destination,
-            rideLeg(route, fromHub, destination.hub, minutes),
+            rideLeg(route, fromHub, destination.hub, minutes, state.currentSeq, destination.seq),
             ordinal++
           ));
         }
       }
     }
 
-    if (state.routeKeys.length - 1 >= 2) continue;
+    if (state.routeKeys.length >= 3 || expansions >= MAX_ROUTE_EXPANSIONS) continue;
 
     for (const point of index.routeNeighbors[state.routeKey] || []) {
       if (point.seq <= state.currentSeq) continue;
@@ -364,21 +350,28 @@ async function discoverIndexedCandidates(
       if (!Number.isFinite(segmentMinutes)) continue;
       const transferHub = index.hubById.get(point.hubId);
       const fromHub = index.hubById.get(route.hubs[state.currentSeq]);
-      if (!transferHub || !fromHub) continue;
+      if (!transferHub || !fromHub || fromHub.id === transferHub.id || transferHub.id === state.boardHub.id) continue;
 
       for (const nextService of transferHub.services) {
         if (expansions >= MAX_ROUTE_EXPANSIONS) break;
         expansions += 1;
         if (expansions % YIELD_EVERY === 0) await yieldToBrowser();
         if (nextService.routeKey === state.routeKey || state.routeKeys.includes(nextService.routeKey)) continue;
-        if (!index.routes[nextService.routeKey]) continue;
-        queue.push({
+        const nextRoute = index.routes[nextService.routeKey];
+        if (!nextRoute || nextService.seq >= nextRoute.hubs.length - 1) continue;
+        if (route.provider === nextRoute.provider && route.route === nextRoute.route) continue;
+        if (state.routeKeys.length === 2 && !destinations.has(nextService.routeKey)) continue;
+        const elapsed = state.walkToMeters * WALK_FACTOR / WALK_METERS_PER_MINUTE +
+          DEFAULT_WAIT_MINUTES[index.routes[state.routeKeys[0]].provider] + state.rideMinutes + segmentMinutes +
+          state.legs.length * TRANSFER_WAIT_MINUTES;
+        if (!runsNear(nextRoute, nextService.seq, nowMs + elapsed * 60_000)) continue;
+        enqueue({
           routeKey: nextService.routeKey,
           currentSeq: nextService.seq,
           boardHub: state.boardHub,
           walkToMeters: state.walkToMeters,
           routeKeys: [...state.routeKeys, nextService.routeKey],
-          legs: [...state.legs, rideLeg(route, fromHub, transferHub, segmentMinutes)],
+          legs: [...state.legs, rideLeg(route, fromHub, transferHub, segmentMinutes, state.currentSeq, point.seq)],
           rideMinutes: state.rideMinutes + segmentMinutes,
         });
       }
@@ -389,6 +382,7 @@ async function discoverIndexedCandidates(
 }
 
 async function refineOne(
+  index: JourneyIndexBundle,
   option: IndexedJourneyOption,
   from: JourneyPoint,
   to: JourneyPoint,
@@ -423,20 +417,25 @@ async function refineOne(
     refined.walkingMeters = Math.round(walkTo.meters + walkFrom.meters);
     refined.walkingMinutes = walkTo.minutes + walkFrom.minutes;
     refined.walkingSource = walkTo.source === 'routed' && walkFrom.source === 'routed' ? 'routed' : 'estimated';
+    refined.geometry = journeyGeometry(index, from, to, refined.itinerary.legs, walkTo.geometry, walkFrom.geometry);
     if (refined.walkingSource === 'routed') {
       refined.notes = refined.notes.filter((note) => note !== 'approximateWalkingGeometry');
     }
   }
 
+  if (deps.isActive?.() === false) return option;
   try {
+    const fromSeq = refined.itinerary.legs[0]?.fromSeq;
     const departure = await deps.fetchDeparture(
       refined.boardProvider,
       refined.boardRoute,
       refined.boardBound,
       refined.boardStopId,
-      refined.walkToStationMin
+      refined.walkToStationMin,
+      refined.boardRouteVariant,
+      refined.boardProvider === 'GMB' && fromSeq != null ? fromSeq + 1 : undefined
     );
-    refined.waitMin = Math.max(0, departure.minutes);
+    refined.waitMin = waitAfterWalking(departure.minutes, refined.walkToStationMin);
     refined.waitStatus = departure.status;
     refined.catchable = departure.catchable;
     refined.nextBusMin = departure.minutes;
@@ -462,14 +461,20 @@ export async function refineJourneyOptions(
   policy: JourneyPolicy,
   deps: RefineJourneyDependencies
 ): Promise<IndexedJourneyOption[]> {
+  if (deps.isActive?.() === false) return [];
   const yieldToBrowser = deps.yieldToBrowser || (() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
   const discovered = await discoverIndexedCandidates(index, from, to, yieldToBrowser);
-  const retained = retainPools([
-    ...initial.map((option) => ({ ...option, itinerary: { ...option.itinerary, legs: option.itinerary.legs.map((leg) => ({ ...leg })) } })),
-    ...discovered,
-  ]);
-  const enriched = await mapWithConcurrency(retained, ENRICH_CONCURRENCY, (option) =>
-    refineOne(option, from, to, deps)
-  );
-  return applyJourneyPolicy(enriched, policy);
+  const retained = retainPools([...initial, ...discovered]);
+  // Check visible choices first. Keep other candidates as estimates, without
+  // queuing two walking calls and an ETA request for every alternative.
+  const visible = new Set(initial.map(optionSignature));
+  const alternatives = applyJourneyPolicy(retained.filter(row => !visible.has(optionSignature(row))), policy);
+  const candidates = [...initial, ...alternatives];
+  const enriched = await mapWithConcurrency(candidates.slice(0, 8), ENRICH_CONCURRENCY, async option => {
+    if (deps.isActive?.() === false) return option;
+    const result = await refineOne(index, option, from, to, deps);
+    if (deps.isActive?.() !== false) deps.onUpdate?.(result);
+    return result;
+  });
+  return applyJourneyPolicy([...enriched, ...candidates.slice(8)], policy);
 }

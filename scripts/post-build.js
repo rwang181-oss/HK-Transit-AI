@@ -82,6 +82,11 @@ if (/<meta\s+name=["']hk-transit-build["'][^>]*>/i.test(html)) {
   console.error('Unable to embed the build identifier because index.html has no head element.');
   process.exit(1);
 }
+// Show a lightweight first paint on slow connections until React mounts.
+html = html.replace('<div id="root"></div>',
+  '<div id="root"><div role="status" style="margin:auto;text-align:center;font:700 21px system-ui;color:#C41230">HK Transit<br><progress aria-label="Loading" style="width:110px;height:5px;accent-color:#C41230"></progress></div></div>');
+html = html.replace('<script src="' + BASE + '/_expo/static/js/web/entry-',
+  '<script fetchpriority="high" src="' + BASE + '/_expo/static/js/web/entry-');
 fs.writeFileSync(indexHtml, html);
 
 // 4. SPA fallback must contain the same build metadata.

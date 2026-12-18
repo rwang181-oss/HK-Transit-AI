@@ -5,7 +5,7 @@ let api: typeof import('../kmbAPI');
 
 jest.mock('@/src/journey/providers/kmbSnapshotLoader', () => ({
   loadKmbSnapshot: () => mockLoadKmbSnapshot(),
-}), { virtual: true });
+}));
 
 jest.mock('@/src/journey/data/kmbTopology', () => ({
   resolveKmbTopology: (options: unknown) => mockResolveKmbTopology(options),

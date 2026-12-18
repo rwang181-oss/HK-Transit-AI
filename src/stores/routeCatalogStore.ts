@@ -1,8 +1,10 @@
 import { create } from 'zustand';
+import { loadTransitNetwork } from '@/src/journey/index/loader';
 import { getProvider } from '@/src/journey/providers';
 import type { ProviderId } from '@/src/journey/providers/types';
 import {
   loadRouteCatalog,
+  indexedRouteCatalog,
   type RouteCatalogEntry,
 } from '@/src/journey/search/routeCatalog';
 
@@ -26,11 +28,13 @@ export const useRouteCatalogStore = create<RouteCatalogState>((set, get) => ({
   query: '',
 
   load: async () => {
-    if (get().loaded) return;
+    if (get().loaded && !Object.keys(get().errors).length) return;
     if (routeCatalogLoad) return routeCatalogLoad;
 
     set({ loading: true });
-    routeCatalogLoad = loadRouteCatalog(getProvider)
+    routeCatalogLoad = loadTransitNetwork()
+      .then(index => ({ entries: indexedRouteCatalog(index), errors: {} }))
+      .catch(() => loadRouteCatalog(getProvider))
       .then(({ entries, errors }) => {
         set({ entries, errors, loaded: true, loading: false });
       })

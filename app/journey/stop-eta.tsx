@@ -6,6 +6,8 @@ import { getProvider } from '@/src/journey/providers';
 import type { ProviderId } from '@/src/journey/providers/types';
 import type { ETA } from '@/src/journey/providers/types';
 import { COLORS, ETA_REFRESH_INTERVAL } from '@/src/utils/constants';
+import { fetchGmbStopEta } from '@/src/journey/providers/gmbParser';
+import { fetchJson } from '@/src/journey/providers/http';
 import { formatPublicRouteCode } from '@/src/journey/providers/routeDisplay';
 
 function minsUntil(eta: string): number {
@@ -19,11 +21,17 @@ export default function StopEtaScreen() {
     provider,
     route,
     stopId,
+    stopSeq,
+    bound,
+    variant,
     name,
   } = useLocalSearchParams<{
     provider: string;
     route: string;
+    bound?: string;
+    variant?: string;
     stopId: string;
+    stopSeq?: string;
     name: string;
   }>();
 
@@ -37,8 +45,9 @@ export default function StopEtaScreen() {
 
     const load = async () => {
       try {
-        const prov = await getProvider(provider as ProviderId);
-        const data = await prov.fetchETA(stopId, route);
+        const data = provider === 'GMB' && stopSeq
+          ? await fetchGmbStopEta(fetchJson, route, stopId, Number(stopSeq))
+          : await (await getProvider(provider as ProviderId)).fetchETA(stopId, route, variant);
         if (!cancelled) {
           setEtas(data);
           setError(null);
@@ -54,9 +63,9 @@ export default function StopEtaScreen() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [provider, route, stopId]);
+  }, [provider, route, stopId, variant, stopSeq]);
 
-  const rides = (etas || []).filter((e) => e.bound === 'O' || e.bound === 'I');
+  const rides = (etas || []).filter((e) => bound ? e.bound === bound : e.bound === 'O' || e.bound === 'I');
 
   return (
     <View style={styles.container}>

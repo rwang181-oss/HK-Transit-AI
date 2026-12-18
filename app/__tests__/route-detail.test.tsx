@@ -75,6 +75,23 @@ describe('RouteDetailScreen', () => {
     act(() => renderer!.unmount());
   });
 
+  it('refreshes the visible stop and stops polling when it collapses', async () => {
+    jest.useFakeTimers();
+    let renderer: TestRenderer.ReactTestRenderer;
+    try {
+      await act(async () => { renderer = TestRenderer.create(<RouteDetailScreen />); });
+      expect(mockLoadStopEta).toHaveBeenCalledTimes(1);
+      await act(async () => { jest.advanceTimersByTime(30000); });
+      expect(mockLoadStopEta).toHaveBeenCalledTimes(2);
+      act(() => { renderer!.root.findByType(Pressable).props.onPress(); });
+      await act(async () => { jest.advanceTimersByTime(60000); });
+      expect(mockLoadStopEta).toHaveBeenCalledTimes(2);
+    } finally {
+      act(() => renderer!.unmount());
+      jest.useRealTimers();
+    }
+  });
+
   it('clears a stop ETA error when a retry succeeds', async () => {
     mockLoadStopEta
       .mockRejectedValueOnce(new Error('temporary ETA failure'))

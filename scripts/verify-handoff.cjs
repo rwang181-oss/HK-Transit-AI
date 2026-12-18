@@ -39,6 +39,8 @@ function main() {
     'scripts/verify-journey-index.cjs',
     'src/data/kmb.json',
     'src/data/mtr_stations.json',
+    'public/data/journey/stations.json',
+    'public/data/journey/services.json',
     'public/data/journey/meta.json',
     'public/data/journey/hubs.json',
     'public/data/journey/cells.json',

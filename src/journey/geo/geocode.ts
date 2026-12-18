@@ -39,14 +39,19 @@ function normalizeKey(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-export async function geocodeAddress(query: string): Promise<GeoPoint[]> {
+export async function geocodeAddress(query: string, signal?: AbortSignal): Promise<GeoPoint[]> {
   const q = query.trim();
-  if (!q) return [];
+  if (!q || signal?.aborted) return [];
   const key = normalizeKey(q);
   const cached = cache.get(key);
   if (cached) return cached;
 
   await respectRateLimit();
+  if (signal?.aborted) return [];
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener('abort', cancel);
+  const timer = setTimeout(cancel, 4000);
   const params = new URLSearchParams({
     q,
     format: 'jsonv2',
@@ -59,6 +64,7 @@ export async function geocodeAddress(query: string): Promise<GeoPoint[]> {
   try {
     const response = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
       headers: { Accept: 'application/json' },
+      signal: controller.signal,
     });
     if (!response.ok) return [];
     const data = (await response.json()) as NominatimResult[];
@@ -79,5 +85,8 @@ export async function geocodeAddress(query: string): Promise<GeoPoint[]> {
     return results;
   } catch {
     return [];
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
   }
 }

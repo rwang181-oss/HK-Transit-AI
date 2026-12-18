@@ -10,6 +10,7 @@ const expect = (condition, message) => { if (!condition) failures.push(message);
 const home = read('app/(tabs)/index.tsx');
 const result = read('app/journey/result.tsx');
 const map = read('src/components/TransitMap.tsx');
+const streetTiles = read('src/components/webMap.ts');
 const html = read('app/+html.tsx');
 const layout = read('app/_layout.tsx');
 const providerIndex = read('src/journey/providers/index.ts');
@@ -40,7 +41,7 @@ if (fs.existsSync(mapPickerPath)) {
   const picker = read('app/journey/map-picker.tsx');
   expect(picker.includes("import('leaflet')"), 'map picker must lazy-load Leaflet');
   expect(picker.includes("map.on('moveend'"), 'map picker must update selection only when map movement ends');
-  expect(picker.includes('voyager'), 'map picker must use CARTO Voyager tiles');
+  expect(picker.includes('addStreetTiles(') && picker.includes('openstreetmap.org/copyright'), 'map picker must use the shared street map with attribution');
   expect(!picker.includes("map.on('move',"), 'map picker must not update React state on every map move frame');
 }
 expect(layout.includes('journey/map-picker'), 'root layout must register the fullscreen map picker route');
@@ -50,7 +51,9 @@ expect(result.includes('betterResultsAvailable') || result.includes('pendingImpr
 expect(result.includes('NavigationModal'), 'journey result must present live navigation in a modal');
 expect(result.includes('showRouteMap'), 'journey result map must be optional and rendered after route options');
 expect(result.indexOf('JourneyOptionCard') < result.indexOf('showRouteMap'), 'route cards must appear before the optional map control');
-expect(map.includes('basemaps.cartocdn.com'), 'result map must use CARTO tiles');
+expect(map.includes('addStreetTiles('), 'result map must use the shared street map');
+expect(streetTiles.includes('https://tile.openstreetmap.org/{z}/{x}/{y}.png') &&
+  streetTiles.includes('openstreetmap.org/copyright'), 'the shared street map must use the attributed OpenStreetMap service');
 expect(html.includes('width=device-width'), 'web HTML must declare a mobile viewport');
 expect(html.includes('viewport-fit=cover'), 'web HTML must support iOS safe areas');
 

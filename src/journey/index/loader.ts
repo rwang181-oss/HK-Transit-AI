@@ -1,3 +1,4 @@
+import { parseRouteServiceKey, type ProviderId } from '../providers/types';
 import type {
   IndexedHub,
   IndexedRoute,
@@ -74,6 +75,7 @@ function parseBundle(values: unknown[]): JourneyIndexBundle {
 }
 
 export function resetJourneyIndexCache(): void {
+  compactLoads.clear();
   cachedPromise = null;
   cachedRequestKey = '';
 }
@@ -111,4 +113,104 @@ export function loadJourneyIndex(options: {
     });
 
   return cachedPromise;
+}
+
+type LoadOptions = NonNullable<Parameters<typeof loadJourneyIndex>[0]>;
+type StationRow = [string, string, string, string, number, number, [ProviderId, string][]];
+type ServiceRow = [string, number[], number[], IndexedRoute['names'] | null, IndexedRoute['stopOverrides'] | null, IndexedRoute['windows'] | null];
+
+interface LocalStations {
+  meta: JourneyIndexMeta;
+  stations: IndexedHub[];
+  places: IndexedHub[];
+}
+
+const compactLoads = new Map<string, Promise<unknown>>();
+
+function loadFile<T>(name: string, options: LoadOptions, decode: (raw: any) => T | Promise<T>): Promise<T> {
+  const base = normalizedBasePath(options.basePath || DEFAULT_BASE_PATH);
+  const url = requestUrl(base, name, (options.buildId ?? readCurrentBuildId()).trim());
+  const cached = compactLoads.get(url);
+  if (cached) return cached as Promise<T>;
+  const request = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await (options.fetchImpl || fetch)(url, {
+        cache: 'default', headers: { Accept: 'application/json' }, signal: controller.signal,
+      });
+      if (!response.ok) throw new Error('Journey index unavailable');
+      return decode(await response.json());
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+  compactLoads.set(url, request);
+  void request.catch(() => {
+    if (compactLoads.get(url) === request) compactLoads.delete(url);
+  });
+  return request;
+}
+
+function stationsFile(options: LoadOptions): Promise<LocalStations> {
+  return loadFile('stations.json', options, (data: {
+    meta: JourneyIndexMeta; stations: StationRow[]; places: [string, string, number, number][];
+  }) => {
+    if (data.meta?.schemaVersion !== 1 || data.stations.length !== data.meta.hubCount) {
+      throw new Error('Journey index unavailable');
+    }
+    const stations: IndexedHub[] = data.stations.map(([id, name_en, name_tc, sc, lat, lng, members]) => ({
+      id, name_en, name_tc, name_sc: sc || name_tc, lat, lng, services: [],
+      members: members.map(([provider, stopId]) => ({ provider, stopId })),
+    }));
+    const places: IndexedHub[] = data.places.map(([name_tc, name_en, lat, lng], i) => ({
+      id: 'poi-' + i, name_tc, name_en, name_sc: '', lat, lng, members: [], services: [],
+    }));
+    return { meta: data.meta, stations, places: [...stations, ...places] };
+  });
+}
+
+export async function loadSearchPlaces(options: LoadOptions = {}): Promise<IndexedHub[]> {
+  return (await stationsFile(options)).places;
+}
+
+export function loadTransitNetwork(options: LoadOptions = {}): Promise<JourneyIndexBundle> {
+  const stations = stationsFile(options);
+  // Attach a rejection handler even when services.json is slower or fails independently.
+  void stations.catch(() => undefined);
+  return loadFile('services.json', options, async (data: { generatedAt: string; services: ServiceRow[] }) => {
+    const { meta, stations: rows } = await stations;
+    if (data.generatedAt !== meta.generatedAt || data.services.length !== meta.routeCount) {
+      resetJourneyIndexCache();
+      throw new Error('Journey index unavailable');
+    }
+    const hubs: IndexedHub[] = rows.map(hub => ({ ...hub, services: [] }));
+    const hubById = new Map(hubs.map(hub => [hub.id, hub]));
+    const cells: JourneyIndexBundle['cells'] = {};
+    for (const hub of hubs) {
+      const cell = Math.floor(hub.lng / 0.01) + ':' + Math.floor(hub.lat / 0.01);
+      (cells[cell] ||= []).push(hub.id);
+    }
+    const routes: JourneyIndexBundle['routes'] = {};
+    const routeNeighbors: JourneyIndexBundle['routeNeighbors'] = {};
+    for (const [routeKey, offsets, cumulativeMinutes, names, stopOverrides, windows] of data.services) {
+      if (offsets.length < 2 || offsets.length !== cumulativeMinutes.length) throw new Error('Journey index unavailable');
+      const ids = offsets.map((offset, seq) => {
+        const hub = hubs[offset];
+        hub.services.push({ routeKey, seq });
+        return hub.id;
+      });
+      routes[routeKey] = {
+        ...parseRouteServiceKey(routeKey), routeKey, hubs: ids, cumulativeMinutes,
+        ...(names && { names }), ...(stopOverrides && { stopOverrides }), ...(windows && { windows }),
+      };
+    }
+    for (const route of Object.values(routes)) {
+      const points = routeNeighbors[route.routeKey] = [] as IndexedTransferPoint[];
+      route.hubs.forEach((hubId, seq) => {
+        if (hubById.get(hubId)!.services.length > 1) points.push({ hubId, seq });
+      });
+    }
+    return { meta, hubs, hubById, cells, routes, routeNeighbors };
+  });
 }

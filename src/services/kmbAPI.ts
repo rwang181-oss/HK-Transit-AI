@@ -4,9 +4,11 @@ import {
   resolveKmbTopology,
   type KmbTopology,
 } from '@/src/journey/data/kmbTopology';
+import { createKmbServiceVariant, parseKmbServiceType } from '@/src/journey/providers/kmbServiceVariant';
 import { loadKmbSnapshot } from '@/src/journey/providers/kmbSnapshotLoader';
 
 export interface Route {
+  service_type?: string;
   route: string;
   bound: 'O' | 'I';
   orig_en: string;
@@ -96,6 +98,7 @@ async function fetchLiveTopology(): Promise<KmbTopology> {
     links: (routeStopPayload.data || []).map((link) => ({
       route: link.route,
       bound: link.bound,
+      routeVariant: createKmbServiceVariant(Number(link.service_type)),
       seq: Number(link.seq),
       stopId: link.stop,
       provider: 'KMB' as const,
@@ -151,7 +154,7 @@ export async function fetchAllRouteStops(): Promise<RouteStop[]> {
   return topology.links.map((link) => ({
     route: link.route,
     bound: link.bound,
-    service_type: '1',
+    service_type: String(parseKmbServiceType(link.routeVariant)),
     seq: link.seq,
     stop: link.stopId,
   }));

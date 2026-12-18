@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { JourneyOption } from '@/src/stores/journeyStore';
 import type { JourneyPolicy } from '@/src/journey/model/types';
 import { COLORS } from '@/src/utils/constants';
-import { formatPublicRouteCode } from '@/src/journey/providers/routeDisplay';
+import { formatPublicRouteCode, railLineName } from '@/src/journey/providers/routeDisplay';
 
 interface JourneyOptionCardProps {
   option: JourneyOption;
@@ -49,7 +49,13 @@ export function JourneyOptionCard({
 }: JourneyOptionCardProps) {
   const { t, i18n } = useTranslation();
   const language = i18n.language === 'en' ? 'en' : 'zh';
-  const firstRide = option.itinerary.legs.find((leg) => leg.kind === 'ride');
+  const rides = option.itinerary.legs.filter(leg => leg.kind === 'ride');
+  const serviceName = (leg: typeof rides[number]) => {
+    const code = formatPublicRouteCode(leg.provider, leg.route);
+    const name = leg.provider === 'MTR' ? railLineName(code, language === 'en') : code;
+    return t('providers.' + leg.provider) + ' ' + name;
+  };
+  const services = rides.map(serviceName).join(' → ');
   const arrival = `${formatClock(option.arrivalWindow.earliestArrivalMs, i18n.language)}–${formatClock(
     option.arrivalWindow.latestArrivalMs,
     i18n.language
@@ -79,23 +85,25 @@ export function JourneyOptionCard({
           </View>
         </View>
 
-        {firstRide ? (
+        {rides.length > 0 ? (
           <Text style={styles.routeTitle} numberOfLines={2}>
-            {t(`providers.${firstRide.provider}`)} {formatPublicRouteCode(firstRide.provider, firstRide.route)} · {hubName(firstRide.fromHubId)} → {hubName(firstRide.toHubId)}
+            {services} · {hubName(rides[0].fromHubId)} → {hubName(rides[rides.length - 1].toHubId)}
           </Text>
         ) : null}
 
         <View style={styles.metrics}>
           <Text style={[styles.metric, option.itinerary.isDirect && styles.directMetric]}>{transferLabel}</Text>
-          <Text style={styles.metric}>
-            {t('journey.walk')} {Math.round(option.walkingMeters)} m · {Math.round(option.walkingMinutes)} {t('eta.min')}
-          </Text>
-          <Text style={styles.metric}>{t('journey.wait')} {option.waitMin} {t('eta.min')}</Text>
+          {option.walkingMeters > 0 && (
+            <Text style={styles.metric}>
+              {t('journey.walk')} {Math.round(option.walkingMeters)} m · {Math.max(1, Math.round(option.walkingMinutes))} {t('eta.min')}
+            </Text>
+          )}
+          <Text style={styles.metric}>{t('journey.wait')} {Math.round(option.waitMin)} {t('eta.min')}</Text>
         </View>
 
         <View style={styles.statusRow}>
           <Text style={[styles.status, option.walkingSource === 'routed' && styles.statusRouted]}>
-            {walkingSourceLabel}
+            {option.walkingMeters > 0 ? walkingSourceLabel : ''}
           </Text>
           <Text style={[styles.status, option.waitStatus === 'live' && styles.statusLive]}>
             {option.waitStatus === 'live' ? '● ' : ''}{t(`journey.etaStatus.${option.waitStatus}`)}
@@ -109,10 +117,12 @@ export function JourneyOptionCard({
           <View style={styles.detailRow}>
             <Text style={styles.stepIndex}>1</Text>
             <Text style={styles.detailText}>
-              {t('journey.walkToBoard', {
-                minutes: Math.round(option.walkToStationMin),
-                station: hubName(option.boardHub.id),
-              })} ({Math.round(option.walkToStationMeters)} m)
+              {option.walkToStationMeters > 0 ? (
+                <>{t('journey.walkToBoard', {
+                  minutes: Math.max(1, Math.round(option.walkToStationMin)),
+                  station: hubName(option.boardHub.id),
+                })} ({Math.round(option.walkToStationMeters)} m)</>
+              ) : t('journey.boardHere', { station: hubName(option.boardHub.id) })}
             </Text>
           </View>
           {option.itinerary.legs.map((leg, index) => (
@@ -121,14 +131,16 @@ export function JourneyOptionCard({
               <Text style={styles.detailText}>
                 {leg.kind === 'transfer'
                   ? t('journey.transferStep', { minutes: Math.round(leg.minutes) })
-                  : `${t(`providers.${leg.provider}`)} ${formatPublicRouteCode(leg.provider, leg.route)}: ${hubName(leg.fromHubId)} → ${hubName(leg.toHubId)}`}
+                  : `${serviceName(leg)} · ${hubName(leg.fromHubId)} → ${hubName(leg.toHubId)}`}
               </Text>
             </View>
           ))}
           <View style={styles.detailRow}>
             <Text style={styles.stepIndex}>{option.itinerary.legs.length + 2}</Text>
             <Text style={styles.detailText}>
-              {t('journey.walkToDestination', { minutes: Math.round(option.walkFromStationMin) })} ({Math.round(option.walkFromStationMeters)} m)
+              {option.walkFromStationMeters > 0 ? (
+                <>{t('journey.walkToDestination', { minutes: Math.max(1, Math.round(option.walkFromStationMin)) })} ({Math.round(option.walkFromStationMeters)} m)</>
+              ) : t('journey.arriveHere')}
             </Text>
           </View>
           {option.boardStopId && option.boardRoute ? (

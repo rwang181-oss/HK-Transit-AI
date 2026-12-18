@@ -87,6 +87,19 @@ function main() {
   }
 
   const hubById = new Map(hubs.map((hub) => [hub.id, hub]));
+  const stations = read('stations.json');
+  const services = read('services.json');
+  if (hubById.size !== hubs.length) fail('hub IDs must be unique');
+  if (stations.meta?.generatedAt !== meta.generatedAt || services.generatedAt !== meta.generatedAt ||
+      stations.stations?.length !== hubs.length || !stations.places?.length ||
+      services.services?.length !== Object.keys(routes).length) fail('inconsistent compact web index');
+  for (const [key, offsets, minutes] of services.services) {
+    const route = routes[key];
+    if (!route || route.hubs.length !== offsets.length || minutes.length !== offsets.length ||
+        offsets.some((offset, seq) => stations.stations[offset]?.[0] !== route.hubs[seq])) {
+      fail('inconsistent stop order for ' + key);
+    }
+  }
   const routeEntries = Object.entries(routes);
   for (const [routeKey, route] of routeEntries) {
     if (!Array.isArray(route.hubs) || route.hubs.length < 2) fail(`${routeKey} has too few hubs`);

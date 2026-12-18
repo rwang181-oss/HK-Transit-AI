@@ -7,7 +7,9 @@ import type {
 } from './types';
 
 // Static snapshot produced by scripts/fetch-transit-data.js
+import positions from '@/src/data/mtr_positions.json';
 import mtrRowsJson from '@/src/data/mtr_stations.json';
+import { mtrDepartureTime } from './mtrTime';
 import { fetchJson } from './http';
 
 const API = 'https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php';
@@ -92,13 +94,14 @@ export const mtrProvider: TransitProvider = {
   async fetchStops(): Promise<Stop[]> {
     const seen = new Map<string, Stop>();
     for (const r of rows) {
-      if (!seen.has(r.stationCode)) {
+      if (r.stationCode && !seen.has(r.stationCode)) {
+        const [lat, lng] = (positions as Record<string, number[]>)[r.stationCode] || [0, 0];
         seen.set(r.stationCode, {
           stopId: r.stationCode,
           name_en: r.nameEn,
           name_tc: r.nameTc,
-          lat: 0,
-          lng: 0,
+          lat,
+          lng,
           provider: 'MTR',
         });
       }
@@ -140,11 +143,13 @@ export const mtrProvider: TransitProvider = {
     for (const direction of ['UP', 'DOWN'] as const) {
       const bound = direction === 'UP' ? 'O' : 'I';
       for (const t of block?.[direction] || []) {
+        const eta = mtrDepartureTime(t);
+        if (!eta) continue;
         out.push({
           route,
           bound,
           stopId,
-          eta: t.time || '',
+          eta,
           provider: 'MTR',
         });
       }

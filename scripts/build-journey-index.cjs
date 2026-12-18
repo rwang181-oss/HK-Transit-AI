@@ -1,3 +1,5 @@
+const { createHash } = require('node:crypto');
+const busTimes = require('../src/data/bus_times.json');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -56,6 +58,7 @@ function haversineMeters(lat1, lng1, lat2, lng2) {
 
 function estimateLegMinutes(from, to, provider) {
   if (!hasCoordinates(from) || !hasCoordinates(to)) return 3;
+  if (from.id === to.id) return 0;
   const meters = haversineMeters(from.lat, from.lng, to.lat, to.lng);
   const km = meters / 1000;
   const config = MODE_SPEED[provider] || MODE_SPEED.KMB;
@@ -105,6 +108,7 @@ function normalizeLink(provider, raw) {
     route: String(raw.route || raw.line || ''),
     bound: raw.bound === 'I' || direction === 'DT' || direction.endsWith('-DT') ? 'I' : 'O',
     direction,
+    service_type: String(raw.service_type || '1'),
     seq: finiteNumber(raw.seq),
     stopId: String(raw.stopId || raw.stop || raw.stationCode || raw.code || ''),
     provider,
@@ -120,6 +124,7 @@ function routeKeyForLink(link) {
 }
 
 function routeVariantForLink(link) {
+  if (link.provider === 'KMB' && Number(link.service_type) > 1) return `serviceType=${link.service_type}`;
   const ordinaryDirection = link.bound === 'I' ? 'DT' : 'UT';
   return link.provider === 'MTR' && link.direction && link.direction !== ordinaryDirection
     ? link.direction
@@ -128,12 +133,14 @@ function routeVariantForLink(link) {
 
 function topologyFromSnapshot(provider, payload) {
   if (provider === 'MTR') {
+    const positions = require('../src/data/mtr_positions.json');
     const rows = Array.isArray(payload) ? payload : [];
     const stopMap = new Map();
     const links = [];
     for (const row of rows) {
       const stop = normalizeStop('MTR', row);
       if (!stop.stopId) continue;
+      if (positions[stop.stopId]) [stop.lat, stop.lng] = positions[stop.stopId];
       if (!stopMap.has(stop.stopId)) stopMap.set(stop.stopId, stop);
       const link = normalizeLink('MTR', row);
       if (link.route && link.seq > 0) links.push(link);
@@ -148,6 +155,7 @@ function topologyFromSnapshot(provider, payload) {
       ? payload.routeStops
       : [];
   return {
+    routes: payload?.routes || [],
     stops: rawStops.map((stop) => normalizeStop(provider, stop)).filter((stop) => stop.stopId),
     links: rawLinks
       .map((link) => normalizeLink(provider, link))
@@ -169,6 +177,7 @@ function loadProjectTopologies(rootDir = ROOT) {
 function mergeStops(topologies, options = {}) {
   const hubs = [];
   const nameIndex = new Map();
+  const usedIds = new Set();
   const memberToHub = new Map();
   const idByMember = options.idByMember || {};
 
@@ -177,7 +186,8 @@ function mergeStops(topologies, options = {}) {
     if (!topology) continue;
     for (const rawStop of topology.stops || []) {
       const stop = normalizeStop(provider, rawStop);
-      const normalized = normalizeName(`${stop.name_en} ${stop.name_tc}`);
+      // A rail station and a nearby bus terminus are distinct boarding points.
+      const normalized = provider === 'MTR' ? `MTR:${stop.stopId}` : normalizeName(`${stop.name_en} ${stop.name_tc}`);
       if (!stop.stopId || !normalized) continue;
       const cleanEn = cleanStopName(stop.name_en);
       const cleanTc = cleanStopName(stop.name_tc);
@@ -187,7 +197,9 @@ function mergeStops(topologies, options = {}) {
 
       if (!hub) {
         const memberKey = `${provider}:${stop.stopId}`;
-        const id = idByMember[memberKey] || `hub-${stableHash(mergeHubKey(normalized, stop))}`;
+        const baseId = idByMember[memberKey] || `hub-${stableHash(mergeHubKey(normalized, stop))}`;
+        const id = usedIds.has(baseId) ? `${baseId}-${memberKey}` : baseId;
+        usedIds.add(id);
         hub = {
           id,
           name_en: cleanEn,
@@ -239,6 +251,12 @@ function buildJourneyIndex(topologies, options = {}) {
   const hubById = new Map(hubs.map((hub) => [hub.id, hub]));
   const routes = {};
   const grouped = new Map();
+  const endpoints = new Map();
+  for (const [provider, topology] of Object.entries(topologies)) {
+    for (const route of topology?.routes || []) {
+      endpoints.set(routeKeyForLink(normalizeLink(provider, route)), route);
+    }
+  }
 
   for (const [provider, topology] of Object.entries(normalizedTopologies)) {
     for (const link of topology.links || []) {
@@ -253,10 +271,15 @@ function buildJourneyIndex(topologies, options = {}) {
     links.sort((a, b) => a.seq - b.seq);
     const first = links[0];
     const hubIds = [];
+    const stopOverrides = {};
     for (const link of links) {
       const hub = memberToHub.get(`${link.provider}:${link.stopId}`);
       if (!hub) continue;
-      if (hubIds[hubIds.length - 1] === hub.id) continue;
+      // Adjacent platforms at a shared hub may have distinct ETA and stop IDs.
+      // A merged hub can contain both directions' poles. Keep the actual boarding ID.
+      if (hub.members.find(m => m.provider === link.provider)?.stopId !== link.stopId) {
+        stopOverrides[hubIds.length] = link.stopId;
+      }
       hubIds.push(hub.id);
     }
     if (hubIds.length < 2) continue;
@@ -269,7 +292,23 @@ function buildJourneyIndex(topologies, options = {}) {
       cumulativeMinutes.push(Number((cumulativeMinutes[index - 1] + segment).toFixed(3)));
     }
 
+    // A route number can survive a reroute. Only use matched times while the
+    // exact ordered operator stop IDs are still the ones in the GTFS import.
+    const timing = busTimes[routeKey];
+    const signature = timing && createHash('sha256').update(links.map(link => link.stopId).join(',')).digest('hex').slice(0, 16);
+    const total = cumulativeMinutes[cumulativeMinutes.length - 1];
+    const matched = timing && signature === timing[0] && total > 0;
+    if (matched) {
+      for (let i = 1; i < cumulativeMinutes.length; i++) {
+        cumulativeMinutes[i] = Number((cumulativeMinutes[i] * timing[1] / total).toFixed(3));
+      }
+    }
+    const endpoint = endpoints.get(routeKey);
+    const windows = endpoint?.windows?.length ? endpoint.windows : matched ? timing[2] : undefined;
     routes[routeKey] = {
+      ...(windows && { windows }),
+      ...(endpoint && { names: [endpoint.orig_en, endpoint.orig_tc, endpoint.dest_en, endpoint.dest_tc] }),
+      ...(Object.keys(stopOverrides).length && { stopOverrides }),
       routeKey,
       provider: first.provider,
       route: first.route,
@@ -329,9 +368,28 @@ function buildJourneyIndex(topologies, options = {}) {
   return { meta, hubs, cells, routes, routeNeighbors };
 }
 
+// Send the ordered stop lists once. The reverse indexes are cheap to rebuild locally.
+function compactNetwork(index) {
+  const offsets = new Map(index.hubs.map((hub, i) => [hub.id, i]));
+  const stations = index.hubs.map(hub => [
+    hub.id, hub.name_en, hub.name_tc, hub.name_sc === hub.name_tc ? '' : hub.name_sc,
+    Number(hub.lat.toFixed(6)), Number(hub.lng.toFixed(6)),
+    hub.members.map(({ provider, stopId }) => [provider, stopId]),
+  ]);
+  const services = Object.values(index.routes).map(route => [
+    route.routeKey, route.hubs.map(id => offsets.get(id)), route.cumulativeMinutes,
+    route.names, route.stopOverrides, route.windows,
+  ]);
+  return {
+    'stations.json': { meta: index.meta, stations, places: require('../src/data/places.json') },
+    'services.json': { generatedAt: index.meta.generatedAt, services },
+  };
+}
+
 function writeJourneyIndex(index, outDir = DEFAULT_OUT_DIR) {
   fs.mkdirSync(outDir, { recursive: true });
   const files = {
+    ...compactNetwork(index),
     'meta.json': index.meta,
     'hubs.json': index.hubs,
     'cells.json': index.cells,
@@ -349,6 +407,15 @@ function main() {
   const topologies = loadProjectTopologies();
   const index = buildJourneyIndex(topologies);
   writeJourneyIndex(index);
+  // Source-only verification can generate JSON without installing web packages.
+  const leaflet = path.join(ROOT, 'node_modules', 'leaflet');
+  if (fs.existsSync(leaflet)) {
+    const target = path.join(DEFAULT_OUT_DIR, 'leaflet');
+    fs.mkdirSync(target, { recursive: true });
+    fs.copyFileSync(path.join(leaflet, 'dist', 'leaflet.css'), path.join(target, 'leaflet.css'));
+    fs.copyFileSync(path.join(leaflet, 'LICENSE'), path.join(target, 'LICENSE'));
+    fs.cpSync(path.join(leaflet, 'dist', 'images'), path.join(target, 'images'), { recursive: true });
+  }
   console.log(`journey-index ready: ${index.hubs.length} hubs, ${Object.keys(index.routes).length} routes, ${Object.keys(index.cells).length} cells`);
 }
 
@@ -356,6 +423,7 @@ if (require.main === module) main();
 
 module.exports = {
   buildJourneyIndex,
+  compactNetwork,
   writeJourneyIndex,
   cellKey,
   topologyFromSnapshot,

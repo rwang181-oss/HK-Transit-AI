@@ -1,8 +1,27 @@
+import { routeStopId } from '../index/itinerary';
+import type { JourneyIndexBundle } from '../index/types';
+import { getRouteServiceKey } from '../providers/types';
 import type { ETA, ProviderId, RouteStopLink, Stop, TransitProvider } from '../providers/types';
 
 export interface RouteDirectionStop {
   link: RouteStopLink;
   stop: Stop;
+}
+
+export function indexedRouteDirection(
+  index: JourneyIndexBundle, provider: ProviderId, route: string, bound: 'O' | 'I', routeVariant?: string
+): RouteDirectionStop[] {
+  const service = index.routes[getRouteServiceKey(provider, route, bound, routeVariant)];
+  if (!service) return [];
+  return service.hubs.map((id, seq) => {
+    const hub = index.hubById.get(id)!;
+    const stopId = routeStopId(service, seq, hub);
+    const { lat, lng, name_en, name_tc, name_sc } = hub;
+    return {
+      link: { route, bound, provider, routeVariant, seq: seq + 1, stopId },
+      stop: { stopId, provider, lat, lng, name_en, name_tc, name_sc },
+    };
+  });
 }
 
 export async function loadRouteDirection(

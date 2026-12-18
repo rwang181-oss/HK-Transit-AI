@@ -28,9 +28,10 @@ async function getJson(url, attempt = 1) {
 }
 
 async function main() {
-  const [stopPayload, routeStopPayload] = await Promise.all([
-    getJson(`${BASE}/stop`),
-    getJson(`${BASE}/route-stop`),
+  const [stopPayload, routeStopPayload, routePayload] = await Promise.all([
+    getJson(`${BASE}/stop/`),
+    getJson(`${BASE}/route-stop/`),
+    getJson(`${BASE}/route/`),
   ]);
 
   const stops = (stopPayload.data || [])
@@ -48,12 +49,20 @@ async function main() {
     .map((link) => ({
       route: String(link.route || ''),
       bound: link.bound === 'I' ? 'I' : 'O',
+      service_type: String(link.service_type || '1'),
       seq: Number(link.seq) || 0,
       stopId: String(link.stop || ''),
     }))
     .filter((link) => link.route && link.stopId && link.seq > 0);
 
-  if (stops.length < 1000 || routeStops.length < 10000) {
+  const routes = routePayload.data || [];
+  const stationKeys = new Set(routeStops.map(link =>
+    [link.route, link.bound, link.service_type, link.seq].join(':')
+  ));
+  if (stationKeys.size !== routeStops.length || !routes.some(route => Number(route.service_type) > 1)) {
+    throw new Error('KMB response is missing distinct service types or has duplicate stop sequences');
+  }
+  if (stops.length < 1000 || routeStops.length < 10000 || routes.length < 500) {
     throw new Error(
       `KMB snapshot unexpectedly small: ${stops.length} stops, ${routeStops.length} route-stop links`
     );
@@ -64,7 +73,8 @@ async function main() {
     OUT,
     `${JSON.stringify({
       schemaVersion: 2,
-      generatedAt: new Date().toISOString(),
+      generatedAt: routeStopPayload.generated_timestamp || new Date().toISOString(),
+      routes,
       stops,
       routeStops,
     })}\n`
