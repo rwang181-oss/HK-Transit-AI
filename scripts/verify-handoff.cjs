@@ -21,7 +21,7 @@ function main() {
     'src/components/LiveJourneyPanel.tsx',
     'src/components/NavigationModal.tsx',
     'src/journey/planner/routePolicies.ts',
-    'src/journey/planner/candidatePools.ts',
+    'src/journey/index/choices.ts',
     'src/journey/walking/walkingRouter.ts',
     'src/journey/index/types.ts',
     'src/journey/index/loader.ts',
@@ -55,12 +55,9 @@ function main() {
     'docs/VERIFICATION_REPORT.md',
     'docs/AGENT_PROMPT.md',
   ];
-  const generatedDirs = ['.core-test-dist', 'dist'];
-  for (const item of generatedDirs) {
-    const target = path.join(root, item);
-    if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
-  }
-
+  // Verification is read-only. A local preview may already be running.
+  // Packaging checks can still require an export-free tree explicitly.
+  const generatedDirs = process.argv.includes('--packaging') ? ['.core-test-dist', 'dist'] : [];
   const missing = required.filter((item) => !fs.existsSync(path.join(root, item)));
   const forbidden = generatedDirs.filter((item) => fs.existsSync(path.join(root, item)));
   const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));

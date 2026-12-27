@@ -14,7 +14,6 @@ export default function TabLayout() {
 
   return (
     <Tabs
-      key={lang}
       screenOptions={{
         tabBarActiveTintColor: COLORS.hkRed,
         tabBarInactiveTintColor: COLORS.textSecondary,

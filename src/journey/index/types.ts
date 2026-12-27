@@ -1,9 +1,7 @@
 import type { ProviderId } from '@/src/journey/providers/types';
 import type {
-  ComfortMetrics,
   JourneyArrivalWindow,
   JourneyGeometryPoint,
-  JourneyMode,
   JourneyPolicy,
 } from '@/src/journey/model/types';
 
@@ -36,9 +34,9 @@ export interface IndexedRoute {
   routeVariant?: string;
   /** Weekday mask (Monday first), origin departure time band, headway and omitted stop sequences. */
   windows?: [number, number, number, number?, number[]?][];
-  /** At each station, downstream terminus sequence plus first and last trains. */
   /** Stop-pair seconds (0 if missing), time-band percentages, optional schedule allowance in seconds. */
   intervals?: [number[], number[], number[]?];
+  /** At each station, downstream terminus sequence plus first and last trains. */
   railHours?: [number, number, number][][];
   names?: [string, string, string, string];
   stopOverrides?: Record<number, string>;
@@ -88,6 +86,10 @@ export interface JourneyWalk {
 }
 
 export interface IndexedJourneyLeg {
+  boardStopId?: string;
+  alightStopId?: string;
+  joint?: boolean;
+  jointKey?: string;
   walk?: JourneyWalk;
   waitMinutes?: number;
   runningUncertainty?: number;
@@ -117,6 +119,8 @@ export interface IndexedJourneyLeg {
  * existing result cards and navigation store while avoiding the legacy graph.
  */
 export interface IndexedJourneyOption {
+  walkOnly?: boolean;
+  checkedAtMs?: number;
   id: string;
   totalMinutes: number;
   walkingMinutes: number;
@@ -144,20 +148,19 @@ export interface IndexedJourneyOption {
     legs: IndexedJourneyLeg[];
   };
   boardStopId: string;
-  boardProvider: ProviderId;
+  boardProvider: ProviderId | 'WALK';
   boardRoute: string;
   boardBound: 'O' | 'I';
   boardRouteVariant?: string;
   boardHub: IndexedHub;
   alightHub: IndexedHub;
   geometry: JourneyGeometryPoint[];
-  comfortMetrics: ComfortMetrics;
-  comfortScores: Record<JourneyMode, number>;
   arrivalWindow: JourneyArrivalWindow;
-  notes: Array<'approximateWalkingGeometry' | 'estimatedComfort' | 'estimatedWait'>;
+  notes: Array<'approximateWalkingGeometry' | 'estimatedWait'>;
 }
 
 export interface JourneyPoint {
+  currentLocation?: boolean;
   stationEntrance?: boolean;
   lat: number;
   lng: number;

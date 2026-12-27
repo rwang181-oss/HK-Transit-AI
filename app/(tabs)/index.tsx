@@ -11,18 +11,15 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import {
-  useJourneyStore,
-  type PlaceSuggestion,
-  type TripPoint,
-} from '@/src/stores/journeyStore';
+import { searchAny, type PlaceSuggestion, type TripPoint } from '@/src/journey/search/searchAny';
 import { loadSearchPlaces, loadTransitNetwork } from '@/src/journey/index/loader';
 import { isBusQuery } from '@/src/journey/search/routeCatalog';
 import { useRouteCatalogStore } from '@/src/stores/routeCatalogStore';
 import { useMapPickerStore } from '@/src/stores/mapPickerStore';
 import { isUsableLocationSample, useLocationStore } from '@/src/stores/locationStore';
-import { useWeatherStore } from '@/src/stores/weatherStore';
 import { COLORS } from '@/src/utils/constants';
+import { GoogleMapsLink } from '@/src/components/GoogleMapsLink';
+import { copiedHongKongPoint } from '@/src/journey/geo/googleMaps';
 import { changeLanguage } from '@/src/utils/i18n';
 import { languageSwitchLabel, nextLanguage, type AppLanguage } from '@/src/utils/languageSwitch';
 
@@ -37,17 +34,19 @@ export default function JourneyScreen() {
   const { t, i18n } = useTranslation();
   const router = useRouter();
   const lang: AppLanguage = i18n.language === 'zh-HK' ? 'zh-HK' : 'en';
-  const searchAny = useJourneyStore((state) => state.searchAny);
   const pendingMapPick = useMapPickerStore((state) => state.pending);
   const setPendingMapPick = useMapPickerStore((state) => state.setPending);
   const {
     latestSample,
     loading: locationLoading,
     requestError: locationRequestError,
+    rejectedAccuracyMeters,
+    locateIfGranted,
     locateOnce,
     retryLocate: retryLocation,
   } = useLocationStore();
-  const { weather, refresh: refreshWeather } = useWeatherStore();
+  const [checkingOrigin, setCheckingOrigin] = useState(false);
+  const [expired, setExpired] = useState(false);
 
   const [fromPoint, setFromPoint] = useState<TripPoint | null>(null);
   const [toPoint, setToPoint] = useState<TripPoint | null>(null);
@@ -57,11 +56,20 @@ export default function JourneyScreen() {
   const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
   const [searching, setSearching] = useState(false);
   const originRevision = useRef(0);
+  const destinationRevision = useRef(0);
   const [addresses, setAddresses] = useState<PlaceSuggestion[] | null>(null);
   const [lookingUpAddress, setLookingUpAddress] = useState(false);
   const addressRequest = useRef<AbortController | null>(null);
   const activeQuery = (activeField === 'from' ? fromQuery : activeField === 'to' ? toQuery : '').trim();
-  const routeQuery = isBusQuery(activeQuery);
+  const copiedPin = copiedHongKongPoint(activeQuery);
+  const routeQuery = !copiedPin && isBusQuery(activeQuery);
+  const searchTerm =
+    activeQuery && !(activeField === 'from' ? fromPoint : toPoint)?.currentLocation
+      ? activeQuery
+      : !toPoint
+        ? toQuery.trim()
+        : '';
+  const googleAction = searchTerm ? 'search' : toPoint && !toPoint.currentLocation ? 'transit' : 'open';
   const openRoutes = () => {
     useRouteCatalogStore.getState().setQuery(activeQuery);
     router.push('/search');
@@ -78,18 +86,31 @@ export default function JourneyScreen() {
     setLookingUpAddress(false);
   };
   const submitSearch = () => {
-    if (routeQuery) openRoutes();
+    if (copiedPin) selectSuggestion({ ...copiedPin, name: activeQuery, kind: 'place', id: 'pin' });
+    else if (routeQuery) openRoutes();
     else void searchAddress();
   };
 
   const myLocationLabel = t('journey.myLocation');
 
+  // Do not prompt for permission at launch or overwrite a later typed/map origin.
   useEffect(() => {
-    const ambientTimer = setTimeout(() => {
-      void refreshWeather();
-    }, 250);
-    return () => clearTimeout(ambientTimer);
-  }, [refreshWeather]);
+    let active = true;
+    const revision = originRevision.current;
+    void locateIfGranted().then((sample) => {
+      if (!sample || !active || revision !== originRevision.current) return;
+      setFromPoint({ ...sample.position, name: myLocationLabel, currentLocation: true });
+      setFromQuery(myLocationLabel);
+    });
+    return () => {
+      active = false;
+    };
+  }, [locateIfGranted]);
+
+  useEffect(() => {
+    if (fromPoint?.currentLocation) setFromQuery(myLocationLabel);
+    if (toPoint?.currentLocation) setToQuery(myLocationLabel);
+  }, [myLocationLabel, fromPoint, toPoint]);
 
   useEffect(() => {
     if (!pendingMapPick) return;
@@ -103,6 +124,7 @@ export default function JourneyScreen() {
       setFromPoint(point);
       setFromQuery(point.name);
     } else {
+      destinationRevision.current++;
       setToPoint(point);
       setToQuery(point.name);
     }
@@ -115,7 +137,7 @@ export default function JourneyScreen() {
     setSuggestions([]);
     setAddresses(null);
     setLookingUpAddress(false);
-    if (!activeField || activeQuery.length < 2) {
+    if (!activeField || activeQuery.length < 2 || copiedHongKongPoint(activeQuery)) {
       setSearching(false);
       return;
     }
@@ -123,7 +145,7 @@ export default function JourneyScreen() {
     setSearching(true);
     const timer = setTimeout(() => {
       void searchAny(activeQuery, lang, controller.signal, false)
-        .then(items => {
+        .then((items) => {
           if (!controller.signal.aborted) setSuggestions(items.slice(0, 8));
         })
         .catch(() => {
@@ -139,7 +161,7 @@ export default function JourneyScreen() {
       addressRequest.current = null;
       clearTimeout(timer);
     };
-  }, [activeField, activeQuery, searchAny, lang]);
+  }, [activeField, activeQuery, lang]);
 
   const focusField = (field: Target) => {
     setActiveField(field);
@@ -154,6 +176,7 @@ export default function JourneyScreen() {
       setFromPoint(point);
       setFromQuery(item.name);
     } else {
+      destinationRevision.current++;
       setToPoint(point);
       setToQuery(item.name);
     }
@@ -165,9 +188,14 @@ export default function JourneyScreen() {
     const revision = ++originRevision.current;
     const sample = await (retry ? retryLocation() : locateOnce());
     if (!sample || revision !== originRevision.current) return;
-    setFromPoint({ ...sample.position, name: myLocationLabel });
+    setExpired(false);
+    if (retry && toPoint?.currentLocation && !fromPoint?.currentLocation) {
+      setToPoint({ ...sample.position, name: myLocationLabel, currentLocation: true });
+      return;
+    }
+    setFromPoint({ ...sample.position, name: myLocationLabel, currentLocation: true });
     setFromQuery(myLocationLabel);
-    setActiveField(field => field === 'from' ? null : field);
+    setActiveField((field) => (field === 'from' ? null : field));
   };
 
   const swapPoints = () => {
@@ -197,26 +225,48 @@ export default function JourneyScreen() {
     router.push(`/journey/map-picker?${params.toString()}` as never);
   };
 
-  const planJourney = () => {
-    if (!fromPoint || !toPoint) return;
+  const planJourney = async () => {
+    if (!fromPoint || !toPoint || checkingOrigin) return;
+    const revision = originRevision.current;
+    const destination = destinationRevision.current;
+    let from = fromPoint,
+      to = toPoint;
+    if (from.currentLocation || to.currentLocation) {
+      setCheckingOrigin(true);
+      const sample = await locateIfGranted().finally(() => setCheckingOrigin(false));
+      if (revision !== originRevision.current || destination !== destinationRevision.current) return;
+      if (!sample) {
+        setExpired(true);
+        return;
+      }
+      setExpired(false);
+      const fresh = { ...sample.position, name: myLocationLabel, currentLocation: true };
+      if (from.currentLocation) {
+        from = fresh;
+        setFromPoint(fresh);
+      }
+      if (to.currentLocation) {
+        to = fresh;
+        setToPoint(fresh);
+      }
+    }
     const params = new URLSearchParams({
-      fromLat: String(fromPoint.lat),
-      fromLng: String(fromPoint.lng),
-      fromName: fromPoint.name,
-      toLat: String(toPoint.lat),
-      toLng: String(toPoint.lng),
-      toName: toPoint.name,
+      fromLat: String(from.lat),
+      fromLng: String(from.lng),
+      fromName: from.name,
+      toLat: String(to.lat),
+      toLng: String(to.lng),
+      toName: to.name,
     });
+    if (from.currentLocation) params.set('fromCurrent', '1');
+    if (to.currentLocation) params.set('toCurrent', '1');
     router.push(`/journey/result?${params.toString()}` as never);
   };
 
-  const weatherParts = [
-    weather.temperatureC == null ? null : `${Math.round(weather.temperatureC)}°`,
-    weather.uvIndex == null ? null : `UV ${weather.uvIndex}`,
-    t(`weather.rain.${weather.rainIntensity}`),
-  ].filter(Boolean);
   const readyToPlan = Boolean(fromPoint && toPoint);
-  const locationFailed = locationRequestError !== null;
+  const positionError = locationRequestError || (expired ? 'inaccurate' : null);
+  const locationFailed =
+    !!positionError && (!fromPoint || fromPoint.currentLocation || toPoint?.currentLocation);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -230,11 +280,6 @@ export default function JourneyScreen() {
           <View style={styles.brandRow}>
             <Text style={styles.brand}>HK Transit</Text>
             <View style={styles.headerControls}>
-              {weatherParts.length > 0 ? (
-                <View style={styles.weatherPill}>
-                  <Text style={styles.weatherText} numberOfLines={1}>{weatherParts.join(' · ')}</Text>
-                </View>
-              ) : null}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={lang === 'en' ? '切換至繁體中文' : 'Switch to English'}
@@ -262,6 +307,7 @@ export default function JourneyScreen() {
                   returnKeyType="search"
                   onChangeText={(value) => {
                     originRevision.current++;
+                    setExpired(false);
                     setFromQuery(value);
                     setFromPoint(null);
                     setActiveField('from');
@@ -291,6 +337,7 @@ export default function JourneyScreen() {
                 onSubmitEditing={submitSearch}
                 returnKeyType="search"
                 onChangeText={(value) => {
+                  destinationRevision.current++;
                   setToQuery(value);
                   setToPoint(null);
                   setActiveField('to');
@@ -311,14 +358,26 @@ export default function JourneyScreen() {
           </View>
           {locationFailed ? (
             <View style={styles.locationNotice}>
-              <Text style={styles.locationNoticeText}>{t(`location.errors.${locationRequestError}`)}</Text>
+              <Text style={styles.locationNoticeText}>
+                {positionError === 'inaccurate' && rejectedAccuracyMeters
+                  ? t('location.poorAccuracy', { meters: rejectedAccuracyMeters })
+                  : t(`location.errors.${positionError}`)}
+              </Text>
               <Pressable style={styles.locationRetry} onPress={() => void useCurrentLocation(true)}>
                 <Text style={styles.locationRetryText}>{t('common.retry')}</Text>
               </Pressable>
             </View>
           ) : null}
 
-          {(activeQuery.length >= 2 || routeQuery) ? (
+          {copiedPin ? (
+            <Pressable style={styles.suggestionCard} accessibilityRole="button" onPress={submitSearch}>
+              <View style={styles.searchingRow}>
+                <Text style={styles.linkText}>
+                  {lang === 'en' ? 'Use these coordinates' : '使用此座標'} · {activeQuery}
+                </Text>
+              </View>
+            </Pressable>
+          ) : activeQuery.length >= 2 || routeQuery ? (
             <View style={styles.suggestionCard}>
               {routeQuery && (
                 <Pressable accessibilityRole="button" style={styles.searchingRow} onPress={openRoutes}>
@@ -326,16 +385,14 @@ export default function JourneyScreen() {
                 </Pressable>
               )}
               {[...(addresses || []), ...suggestions].map((item) => (
-                <Pressable
-                  key={item.id}
-                  onPress={() => selectSuggestion(item)}
-                  style={styles.suggestionRow}
-                >
+                <Pressable key={item.id} onPress={() => selectSuggestion(item)} style={styles.suggestionRow}>
                   <View style={[styles.suggestionIcon, item.kind === 'place' && styles.placeIcon]}>
                     <Text>{item.kind === 'hub' ? '◉' : '⌖'}</Text>
                   </View>
                   <View style={styles.suggestionTextBlock}>
-                    <Text style={styles.suggestionName} numberOfLines={1}>{item.name}</Text>
+                    <Text style={styles.suggestionName} numberOfLines={1}>
+                      {item.name}
+                    </Text>
                     <Text style={styles.suggestionMeta} numberOfLines={1}>
                       {providerSummary(item, t)}
                     </Text>
@@ -348,11 +405,15 @@ export default function JourneyScreen() {
                 </Pressable>
               )}
               {!searching && !lookingUpAddress && addresses?.length === 0 && suggestions.length === 0 && (
-                <View style={styles.searchingRow}><Text style={styles.searchingText}>{t('search.noPlace')}</Text></View>
+                <View style={styles.searchingRow}>
+                  <Text style={styles.searchingText}>{t('search.noPlace')}</Text>
+                </View>
               )}
-              {suggestions.some(item => item.kind === 'place') && (
+              {suggestions.some((item) => item.kind === 'place') && (
                 <Text style={styles.dataCredit}>
-                  {lang === 'en' ? 'Place data © Lands Department, Hong Kong SAR Government' : '地點資料 © 香港特別行政區政府地政總署'}
+                  {lang === 'en'
+                    ? 'Place data © Lands Department, Hong Kong SAR Government'
+                    : '地點資料 © 香港特別行政區政府地政總署'}
                 </Text>
               )}
               {searching || lookingUpAddress ? (
@@ -372,15 +433,40 @@ export default function JourneyScreen() {
             </View>
             <Text style={styles.mapPickerArrow}>›</Text>
           </Pressable>
+          {(!fromPoint || !toPoint) && !activeQuery && (
+            <Text style={styles.pinHint}>
+              {lang === 'en'
+                ? 'You can paste coordinates from Google Maps into either field.'
+                : '也可將 Google 地圖的座標貼到出發地或目的地。'}
+            </Text>
+          )}
         </View>
       </ScrollView>
 
       <View style={styles.fixedAction}>
         <View style={styles.fixedActionInner}>
+          <GoogleMapsLink
+            action={googleAction}
+            centered
+            query={searchTerm}
+            origin={fromPoint ?? undefined}
+            destination={toPoint ?? undefined}
+            label={
+              googleAction === 'transit' && (!fromPoint || fromPoint.currentLocation)
+                ? lang === 'en'
+                  ? 'Google Maps · Transit from my location'
+                  : 'Google 地圖 · 從目前位置查交通'
+                : googleAction === 'open'
+                  ? lang === 'en'
+                    ? 'Find a place in Google Maps'
+                    : '到 Google 地圖搜尋地點'
+                  : undefined
+            }
+          />
           <Pressable
             accessibilityRole="button"
-            disabled={!readyToPlan}
-            onPress={planJourney}
+            disabled={!readyToPlan || checkingOrigin}
+            onPress={() => void planJourney()}
             style={[styles.planButton, !readyToPlan && styles.planButtonDisabled]}
           >
             <Text style={styles.planButtonText}>{t('journey.searchRoutes')}</Text>
@@ -408,16 +494,6 @@ const styles = StyleSheet.create({
   },
   brand: { color: COLORS.textPrimary, fontSize: 21, fontWeight: '800', flexShrink: 1 },
   headerControls: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1 },
-  weatherPill: {
-    backgroundColor: COLORS.bgCard,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: 9,
-    paddingVertical: 7,
-    maxWidth: 116,
-  },
-  weatherText: { color: COLORS.textSecondary, fontSize: 10, fontWeight: '600' },
   languageButton: {
     minWidth: 42,
     minHeight: 34,
@@ -452,16 +528,46 @@ const styles = StyleSheet.create({
   endDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: COLORS.hkRed },
   fields: { flex: 1, marginLeft: 7 },
   fieldRow: { flexDirection: 'row', alignItems: 'center' },
-  input: { flex: 1, minHeight: 45, color: COLORS.textPrimary, fontSize: 15, paddingHorizontal: 10, borderRadius: 12 },
+  input: {
+    flex: 1,
+    minHeight: 45,
+    color: COLORS.textPrimary,
+    fontSize: 15,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+  },
   inputActive: { backgroundColor: COLORS.bgRaised },
   divider: { height: 1, backgroundColor: COLORS.border, marginHorizontal: 10 },
-  locationButton: { width: 40, height: 40, borderRadius: 12, backgroundColor: '#E7F6F3', alignItems: 'center', justifyContent: 'center' },
+  locationButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#E7F6F3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   locationIcon: { color: COLORS.jade, fontSize: 22, fontWeight: '700' },
-  locationNotice: { marginTop: 10, padding: 12, borderRadius: 12, backgroundColor: '#FFF4ED', flexDirection: 'row', alignItems: 'center', gap: 10 },
+  locationNotice: {
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#FFF4ED',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
   locationNoticeText: { color: '#9A3412', fontSize: 12, lineHeight: 17, flex: 1 },
   locationRetry: { borderRadius: 9, backgroundColor: '#FFFFFF', paddingHorizontal: 10, paddingVertical: 7 },
   locationRetryText: { color: COLORS.hkRed, fontSize: 12, fontWeight: '700' },
-  swapButton: { width: 40, height: 40, borderRadius: 13, backgroundColor: COLORS.bgRaised, alignItems: 'center', justifyContent: 'center', marginLeft: 9 },
+  swapButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    backgroundColor: COLORS.bgRaised,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 9,
+  },
   swapText: { color: COLORS.textPrimary, fontSize: 19, fontWeight: '700' },
   mapPickerButton: {
     marginHorizontal: 12,
@@ -480,9 +586,32 @@ const styles = StyleSheet.create({
   mapPickerTitle: { color: COLORS.textPrimary, fontSize: 14, fontWeight: '700' },
   mapPickerHint: { color: COLORS.textTertiary, fontSize: 10, marginTop: 3 },
   mapPickerArrow: { color: COLORS.textTertiary, fontSize: 25, marginLeft: 8 },
-  suggestionCard: { marginHorizontal: 12, marginTop: 9, backgroundColor: COLORS.bgCard, borderRadius: 18, borderWidth: 1, borderColor: COLORS.border, overflow: 'hidden', zIndex: 5 },
-  suggestionRow: { minHeight: 60, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: COLORS.border },
-  suggestionIcon: { width: 34, height: 34, borderRadius: 12, backgroundColor: '#E7F6F3', alignItems: 'center', justifyContent: 'center' },
+  suggestionCard: {
+    marginHorizontal: 12,
+    marginTop: 9,
+    backgroundColor: COLORS.bgCard,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    overflow: 'hidden',
+    zIndex: 5,
+  },
+  suggestionRow: {
+    minHeight: 60,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: COLORS.border,
+  },
+  suggestionIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 12,
+    backgroundColor: '#E7F6F3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   placeIcon: { backgroundColor: COLORS.sky },
   suggestionTextBlock: { flex: 1, marginLeft: 11 },
   suggestionName: { color: COLORS.textPrimary, fontSize: 14, fontWeight: '600' },
@@ -491,9 +620,29 @@ const styles = StyleSheet.create({
   linkText: { color: COLORS.hkRed, fontSize: 14, fontWeight: '600', flexShrink: 1 },
   dataCredit: { fontSize: 10, color: COLORS.textSecondary, paddingHorizontal: 14, paddingBottom: 10 },
   searchingText: { color: COLORS.textSecondary, fontSize: 13 },
-  fixedAction: { backgroundColor: COLORS.bgSystem, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: COLORS.border },
-  fixedActionInner: { width: '100%', maxWidth: 680, alignSelf: 'center', paddingHorizontal: 12, paddingTop: 10, paddingBottom: 12 },
-  planButton: { minHeight: 56, backgroundColor: COLORS.hkRed, borderRadius: 18, paddingHorizontal: 19, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  pinHint: { fontSize: 12, lineHeight: 18, color: COLORS.textSecondary, marginHorizontal: 20, marginTop: 10 },
+  fixedAction: {
+    backgroundColor: COLORS.bgSystem,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: COLORS.border,
+  },
+  fixedActionInner: {
+    width: '100%',
+    maxWidth: 680,
+    alignSelf: 'center',
+    paddingHorizontal: 12,
+    paddingTop: 2,
+    paddingBottom: 12,
+  },
+  planButton: {
+    minHeight: 56,
+    backgroundColor: COLORS.hkRed,
+    borderRadius: 18,
+    paddingHorizontal: 19,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
   planButtonDisabled: { opacity: 0.4 },
   planButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
   planArrow: { color: '#FFFFFF', fontSize: 23 },

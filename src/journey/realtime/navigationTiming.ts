@@ -5,6 +5,7 @@ export interface DynamicDepartureInput {
   departureAtMs: number;
   walkMinutes: number;
   fallbackHeadwayMinutes: number;
+  departures?: readonly number[];
 }
 
 export interface DynamicDepartureEstimate {
@@ -37,8 +38,11 @@ export function estimateDynamicDeparture(
   const nowMs = Number.isFinite(input.nowMs) ? input.nowMs : Date.now();
   const walkMinutes = Math.max(0, input.walkMinutes);
   const headwayMinutes = Math.max(MIN_HEADWAY_MINUTES, input.fallbackHeadwayMinutes);
-  const readyAtMs = nowMs + (walkMinutes + BOARDING_BUFFER_MINUTES) * 60_000;
-  const baseDepartureAtMs = Math.max(nowMs, input.departureAtMs);
+  const readyAtMs = nowMs + (walkMinutes > 0 ? walkMinutes + BOARDING_BUFFER_MINUTES : 0) * 60_000;
+  const reachable = input.departures?.find(ms => ms >= readyAtMs);
+  // Anchor the next estimate to the last published time, never to the moving
+  // clock. Otherwise every tick postpones the same bus by another second.
+  const baseDepartureAtMs = reachable ?? input.departures?.at(-1) ?? input.departureAtMs;
 
   if (baseDepartureAtMs >= readyAtMs) {
     return {

@@ -1,3 +1,4 @@
+import { routeDetailPath } from '@/src/journey/search/routeDetails';
 import { useMemo, useEffect, useState } from 'react';
 import { View, Text, ScrollView, Pressable, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -33,13 +34,7 @@ export default function SearchScreen() {
   }, [entries, query]);
 
   const handleRoutePress = (item: RouteCatalogEntry) => {
-    const params = new URLSearchParams({
-      provider: item.provider,
-      route: item.route,
-      bound: item.bound,
-    });
-    if (item.routeVariant) params.set('variant', item.routeVariant);
-    router.push(`/route-detail?${params.toString()}` as never);
+    router.push(routeDetailPath({ ...item, ...item.matchedStop }) as never);
   };
 
   return (
@@ -66,6 +61,7 @@ export default function SearchScreen() {
             return (
               <Pressable
                 key={item.key}
+                accessibilityRole="button"
                 style={styles.routeItem}
                 onPress={() => handleRoutePress(item)}
               >
@@ -80,7 +76,7 @@ export default function SearchScreen() {
                         {isEN ? '→' : '往'}
                       </Text>
                     </View>
-                    <Text style={styles.routeDest} numberOfLines={1}>
+                    <Text style={styles.routeDest} numberOfLines={2}>
                       {dest || '—'}
                     </Text>
                   </View>
@@ -90,9 +86,16 @@ export default function SearchScreen() {
                   {item.provider === 'KMB' && item.routeVariant && (
                     <Text style={styles.providerBadge}>{t('search.special', { number: parseKmbServiceType(item.routeVariant) })}</Text>
                   )}
-                  <Text style={styles.routeOrigin} numberOfLines={1}>
-                    {orig || '—'}
+                  <Text style={styles.routeOrigin} numberOfLines={2}>
+                    {isEN ? 'From ' : '由 '}{orig || '—'}
                   </Text>
+                  {item.serviceNote && (
+                    <Text style={styles.serviceNote}>{isEN ? item.serviceNote.en : item.serviceNote.zh}</Text>
+                  )}
+                  {item.matchedStop && (
+                    <Text style={styles.matchedStop}>{isEN ? 'Stop ' : '第 '}{item.matchedStop.stopSeq}
+                      {isEN ? ' · ' : ' 站 · '}{isEN ? item.matchedStop.name_en : item.matchedStop.name_tc}</Text>
+                  )}
                 </View>
               </Pressable>
             );
@@ -148,6 +151,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   routeDest: { fontSize: 17, color: COLORS.textPrimary, flex: 1 },
+  serviceNote: { color: COLORS.ink, fontSize: 13, lineHeight: 19, marginTop: 5 },
+  matchedStop: { color: COLORS.jade, fontSize: 14, fontWeight: '600', marginTop: 4 },
   routeOrigin: { fontSize: 14, color: COLORS.textSecondary, marginTop: 2 },
   partialWarning: {
     marginHorizontal: 16,

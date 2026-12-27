@@ -18,7 +18,12 @@ import { createLiveRouteController } from '@/src/journey/realtime/liveRouteContr
 import { walkingRouter, type WalkingRoute } from '@/src/journey/walking/walkingRouter';
 import { isUsableLocationSample, useLocationStore } from '@/src/stores/locationStore';
 import { useNavigationStore } from '@/src/stores/navigationStore';
-import { COLORS } from '@/src/utils/constants';
+import { COLORS, ETA_REFRESH_INTERVAL } from '@/src/utils/constants';
+import { useForegroundTimer } from '@/src/hooks/useForegroundTimer';
+import { loadTransitNetwork } from '@/src/journey/index/loader';
+import { navigationDepartures } from '@/src/journey/index/navigationDepartures';
+import { boardingTarget, destinationTarget } from '@/src/journey/index/walkingTargets';
+import { GoogleMapsLink } from './GoogleMapsLink';
 
 interface NavigationModalProps {
   visible: boolean;
@@ -27,13 +32,15 @@ interface NavigationModalProps {
 }
 
 export function NavigationModal({ visible, starting, onClose }: NavigationModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const {
     option,
     destination,
     phase,
     activeLegIndex,
-    currentPosition,
+    currentPosition: lastPosition,
+    tick,
+    setDepartures,
     error: navigationError,
     retryLocation,
   } = useNavigationStore();
@@ -48,6 +55,20 @@ export function NavigationModal({ visible, starting, onClose }: NavigationModalP
   const retryPendingRef = useRef(false);
   const controllerRef = useRef<ReturnType<typeof createLiveRouteController> | null>(null);
   const routeContextRef = useRef('');
+  const arrivalRevision = useRef(0);
+  const navigating = Boolean(option) && phase !== 'idle' && phase !== 'arrived';
+  const boarding = phase === 'walkingToTransit' || phase === 'walkingTransfer' || phase === 'waiting';
+  const ride = option?.itinerary.legs.filter(leg => leg.kind === 'ride')[activeLegIndex];
+  useEffect(() => () => { arrivalRevision.current++; }, [option, activeLegIndex, boarding]);
+  useForegroundTimer(tick, 1_000, navigating);
+  useForegroundTimer(() => {
+    if (!ride) return;
+    const revision = ++arrivalRevision.current;
+    void loadTransitNetwork()
+      .then(index => navigationDepartures(index, ride))
+      .catch(() => [])
+      .then(times => { if (revision === arrivalRevision.current) setDepartures(times); });
+  }, ETA_REFRESH_INTERVAL, navigating && boarding && Boolean(ride));
   const target = useMemo(
     () => option && destination
       ? resolveNavigationTarget(
@@ -58,17 +79,32 @@ export function NavigationModal({ visible, starting, onClose }: NavigationModalP
       : null,
     [option, destination, phase, activeLegIndex]
   );
-  const usableLocationSample = currentPosition
+  const walkingTarget = useMemo(() => {
+    if (!option || !target || Math.abs(target.lat) > 90 || Math.abs(target.lng) > 180) return null;
+    if (phase === 'walkingToDestination') {
+      if (!destination || destination.currentLocation) return null;
+      return destinationTarget(destination, option.egress);
+    }
+    if (!ride) return null;
+    if (phase === 'walkingToTransit') return boardingTarget(ride, option.access);
+    if (phase !== 'walkingTransfer') return null;
+    const legs = option.itinerary.legs;
+    const transfer = legs[legs.indexOf(ride) - 1];
+    const walk = transfer?.kind === 'transfer' && transfer.toHubId === ride.fromHubId ? transfer.walk : undefined;
+    return boardingTarget(ride, walk);
+  }, [option, target, phase, ride, destination]);
+  const usableLocationSample = lastPosition
     && isUsableLocationSample(latestSample)
-    && latestSample.position.lat === currentPosition.lat
-    && latestSample.position.lng === currentPosition.lng
+    && latestSample.position.lat === lastPosition.lat
+    && latestSample.position.lng === lastPosition.lng
       ? latestSample
       : null;
+  const currentPosition = usableLocationSample ? lastPosition : null;
   const mapModel = useMemo(() => buildNavigationMapModel({
     phase,
     currentPosition,
     target,
-    liveRoute,
+    liveRoute: currentPosition ? liveRoute : null,
     optionGeometry: option?.geometry ?? [],
     currentPositionLabel: t('navigation.youAreHere'),
   }), [phase, currentPosition, target, liveRoute, option, t]);
@@ -78,7 +114,7 @@ export function NavigationModal({ visible, starting, onClose }: NavigationModalP
     || locationStatus === 'unavailable'
     || locationStatus === 'failed'
       ? locationRequestError
-      : null
+      : locationStatus === 'tracking' && !usableLocationSample ? 'inaccurate' : null
   );
   const locationFailureText = navigationError
     ? t(`navigation.errors.${navigationError}`)
@@ -181,7 +217,9 @@ export function NavigationModal({ visible, starting, onClose }: NavigationModalP
                 <View style={styles.targetTextBlock}>
                   <Text style={styles.mapStatusLabel}>{t('navigation.nextTarget')}</Text>
                   <Text style={styles.mapStatusValue} numberOfLines={1}>
-                    {target?.name ?? '—'}
+                    {i18n?.language !== 'en' && target?.kind === 'stop'
+                      ? (phase === 'riding' ? ride?.toNameTc : ride?.fromNameTc) || target.name
+                      : target?.name ?? '—'}
                   </Text>
                 </View>
                 <View style={styles.routeStatus}>
@@ -197,7 +235,12 @@ export function NavigationModal({ visible, starting, onClose }: NavigationModalP
                   ) : null}
                 </View>
               </View>
-              <View style={styles.locationStatus}>
+              {walkingTarget && (
+                <View style={styles.walkingLink}>
+                  <GoogleMapsLink action="walk" destination={walkingTarget} />
+                </View>
+              )}
+              {phase !== 'arrived' && <View style={styles.locationStatus}>
                 {locating ? (
                   <>
                     <ActivityIndicator size="small" color={COLORS.hkRed} />
@@ -240,7 +283,7 @@ export function NavigationModal({ visible, starting, onClose }: NavigationModalP
                     </Text>
                   </>
                 )}
-              </View>
+              </View>}
             </View>
           ) : option ? (
             <View style={styles.unavailableCard}>
@@ -286,6 +329,7 @@ const styles = StyleSheet.create({
   mapStatusLabel: { color: COLORS.textSecondary, fontSize: 10, fontWeight: '700', letterSpacing: 0.4 },
   mapStatusValue: { color: COLORS.textPrimary, fontSize: 14, fontWeight: '700', marginTop: 3 },
   routeStatus: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 7, maxWidth: '48%' },
+  walkingLink: { paddingHorizontal: 15, paddingBottom: 8, alignItems: 'flex-start' },
   routeStatusText: { color: '#176B4D', fontSize: 11, lineHeight: 15, fontWeight: '700', textAlign: 'right' },
   estimatedStatus: { color: '#9A6700' },
   locationErrorStatus: { color: '#B42318' },

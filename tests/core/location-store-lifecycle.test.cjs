@@ -9,18 +9,24 @@ let permissionCalls = 0;
 let lastKnown = null;
 let removed = 0;
 let activeWatchCallback = null;
+let autoPermission = 'undetermined';
+let lastOptions;
 const originalLoad = Module._load;
 
 Module._load = function loadForLocationStore(request, parent, isMain) {
   if (request === 'expo-location') {
     return {
-      Accuracy: { Balanced: 1 },
+      Accuracy: { Balanced: 1, High: 4 },
+      getForegroundPermissionsAsync: async () => ({ status: autoPermission }),
       requestForegroundPermissionsAsync: () => {
         permissionCalls += 1;
         return new Promise((resolve, reject) => permissionRequests.push({ resolve, reject }));
       },
       getLastKnownPositionAsync: async () => lastKnown,
-      getCurrentPositionAsync: () => new Promise((resolve, reject) => currentResponses.push({ resolve, reject })),
+      getCurrentPositionAsync: (options) => {
+        lastOptions = options;
+        return new Promise((resolve, reject) => currentResponses.push({ resolve, reject }));
+      },
       watchPositionAsync: (_options, callback) => {
         activeWatchCallback = callback;
         return new Promise((resolve) => watches.push({ callback, resolve }));
@@ -72,6 +78,24 @@ async function rejectPermission(error) {
   const originalSetTimeout = global.setTimeout;
   try {
     assert.equal(permissionCalls, 0, 'importing the shared store must not request location permission');
+    assert.equal(await useLocationStore.getState().locateIfGranted(), null);
+    assert.equal(permissionCalls, 0, 'automatic lookup must not prompt for location');
+    autoPermission = 'granted';
+    const automatic = useLocationStore.getState().locateIfGranted();
+    await tick();
+    assert.equal(permissionCalls, 0);
+    assert.equal(lastOptions.accuracy, 4);
+    assert.equal(lastOptions.maximumAge, 0);
+    currentResponses.pop().resolve(sample(22.3, 114.1, Date.now() - 120_000, 5));
+    assert.equal(await automatic, null, 'an old browser fix must never become the journey origin');
+    assert.equal(useLocationStore.getState().requestError, 'inaccurate');
+    const poor = useLocationStore.getState().locateOnce();
+    await grant();
+    currentResponses.pop().resolve(sample(22.3, 114.1, Date.now(), 350));
+    assert.equal(await poor, null, 'reject inaccurate fixes before publication');
+    assert.equal(useLocationStore.getState().rejectedAccuracyMeters, 350);
+    assert.equal(useLocationStore.getState().latestSample, null);
+    assert.equal(useLocationStore.getState().requestError, 'inaccurate');
     assert.equal(isUsableLocationSample({
       position: { lat: 22.28, lng: 114.15 }, accuracyMeters: 100, speedMps: null,
       timestampMs: 1_000,
@@ -126,6 +150,9 @@ async function rejectPermission(error) {
     await tracking;
     assert.equal(useLocationStore.getState().status, 'tracking');
     assert.equal(useLocationStore.getState().latestSample.speedMps, 1.8);
+    activeWatchCallback(sample(22.3, 114.1, Date.now(), 350));
+    assert.equal(useLocationStore.getState().latestSample.position.lat, 22.284,
+      'a poor tracking fix must not overwrite the last valid location');
 
     const permissionCallsBeforeReuse = permissionCalls;
     const trackingSample = useLocationStore.getState().latestSample;
@@ -256,6 +283,48 @@ async function rejectPermission(error) {
     assert.ok(await retryPending, 'an explicit locate retry should share the pending current fix');
     global.setTimeout = originalSetTimeout;
     global.clearTimeout = originalClearTimeout;
+
+    const initialPermissions = permissionCalls;
+    let onGeoError, onGeoLocation, removedWatch;
+    global.window = { navigator: { geolocation: {
+      watchPosition(ok, error, options) {
+        assert.equal(options.enableHighAccuracy, true);
+        assert.equal(options.maximumAge, 0);
+        onGeoError = error;
+        onGeoLocation = ok;
+        return 37;
+      },
+      clearWatch(id) { removedWatch = id; },
+    } } };
+    const webTrack = useLocationStore.getState().startTracking();
+    await tick();
+    currentResponses.pop().resolve(sample(22.29, 114.16, Date.now(), 8));
+    await webTrack;
+    assert.equal(permissionCalls, initialPermissions, 'web only uses one browser position prompt');
+    onGeoError({ code: 3 });
+    assert.equal(useLocationStore.getState().error, 'timedOut');
+    onGeoLocation(sample(22.291, 114.16, Date.now(), 8));
+    assert.equal(useLocationStore.getState().error, null);
+    const activeFix = useLocationStore.getState().latestSample;
+    assert.equal(await useLocationStore.getState().locateIfGranted(), activeFix);
+    assert.equal(removedWatch, undefined, 'automatic nearby refresh must preserve the navigation watcher');
+    Date.now = () => activeFix.timestampMs + 65_000;
+    const webRefresh = useLocationStore.getState().locateIfGranted();
+    await tick();
+    currentResponses.pop().resolve(sample(22.292, 114.16, Date.now(), 7));
+    const refreshedFix = await webRefresh;
+    assert.equal(useLocationStore.getState().latestSample, refreshedFix);
+    assert.equal(useLocationStore.getState().status, 'tracking');
+    useLocationStore.getState().stopTracking();
+    assert.equal(removedWatch, 37, 'clear the browser watch by its actual id');
+    onGeoLocation(sample(22.294, 114.16, Date.now(), 8));
+    assert.equal(useLocationStore.getState().latestSample, refreshedFix);
+    Date.now = originalNow;
+    autoPermission = 'denied';
+    assert.equal(await useLocationStore.getState().locateIfGranted(), null);
+    assert.equal(useLocationStore.getState().latestSample, null, 'revoked permission must clear cached coordinates');
+    assert.equal(permissionCalls, initialPermissions, 'automatic retry must not re-open a permission dialog');
+    delete global.window;
 
     console.log('location-store-lifecycle.test.cjs: PASS');
   } finally {

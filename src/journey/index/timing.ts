@@ -1,4 +1,3 @@
-import type { JourneyMode } from '../model/types';
 import {
   expectedWait,
   journeyGeometry,
@@ -74,9 +73,8 @@ export function priceJourney(
   const first = rides[0];
   const boardHub = index.hubById.get(first.fromHubId)!;
   const alightHub = index.hubById.get(rides[rides.length - 1].toHubId)!;
-  const access = timings?.access ?? estimateWalk(from, boardHub);
-  const egress = timings?.egress ?? estimateWalk(alightHub, to);
-  const walks = [access, egress];
+  const access = timings?.access ?? estimateWalk(from, boardHub, nowMs);
+  const walks = [access];
   const legs: IndexedJourneyLeg[] = [];
   let elapsed = access.minutes;
   let transferWaitMinutes = 0,
@@ -113,10 +111,17 @@ export function priceJourney(
       ride.toSeq!,
       atStop + wait * 60000,
       skippedStops,
+      index,
     );
-    const minutes = estimate?.minutes ?? ride.minutes;
+    // A refresh can cross into a different stopping pattern. Never carry
+    // an earlier bypass adjustment into a ride with no applicable sample.
+    const minutes = estimate?.minutes ?? (ride.runningUncertainty != null && ride.fromSeq != null && ride.toSeq != null
+      ? Math.max(1, route.cumulativeMinutes[ride.toSeq] - route.cumulativeMinutes[ride.fromSeq])
+      : ride.minutes);
     legs.push({
       ...ride,
+      boardStopId: routeStopId(route, ride.fromSeq!, index.hubById.get(ride.fromHubId)!),
+      alightStopId: routeStopId(route, ride.toSeq!, index.hubById.get(ride.toHubId)!),
       minutes,
       runningUncertainty: estimate?.uncertainty,
       waitMinutes: wait,
@@ -126,6 +131,8 @@ export function priceJourney(
     elapsed += wait + minutes;
   }
 
+  const egress = timings?.egress ?? estimateWalk(alightHub, to, nowMs + elapsed * 60_000);
+  walks.push(egress);
   const walkingMinutes = access.minutes + transferMinutes + egress.minutes;
   const walkingMeters = Math.round(walks.reduce((sum, walk) => sum + walk.meters, 0));
   // Indoor time and outdoor geometry have different provenance. A change
@@ -139,7 +146,7 @@ export function priceJourney(
     rideServiceSequence(rides),
     ...rides.map((leg) => leg.fromHubId + ':' + leg.fromSeq + '-' + leg.toSeq),
   ].join('|');
-  const notes: IndexedJourneyOption['notes'] = ['estimatedComfort'];
+  const notes: IndexedJourneyOption['notes'] = [];
   if (!routed) notes.push('approximateWalkingGeometry');
   if (waitStatus !== 'live' || transfers) notes.push('estimatedWait');
   return {
@@ -192,18 +199,7 @@ export function priceJourney(
       access.geometry,
       egress.geometry,
     ),
-    comfortMetrics: {
-      outdoorExposureMinutes: Math.round(walkingMinutes + waitMin + transferWaitMinutes),
-      indoorTransitMinutes: 0,
-      walkingBurden: walkingMinutes <= 8 ? 'low' : walkingMinutes <= 18 ? 'medium' : 'high',
-      weatherPenalty: 0,
-      score: 0,
-      confidence: 'estimated',
-      reasons: ['estimatedComfort'],
-    },
-    comfortScores: Object.fromEntries(
-      ['recommended', 'fastest', 'shade', 'rain', 'indoor'].map((mode) => [mode, 0]),
-    ) as Record<JourneyMode, number>,
+    checkedAtMs: timings?.departure ? nowMs : undefined,
     arrivalWindow: arrivalWindow(totalMinutes, nowMs, legs, waitStatus === 'live', walkingMinutes, routed),
     notes,
   };

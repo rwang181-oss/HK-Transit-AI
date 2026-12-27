@@ -1,0 +1,20 @@
+{
+  "AEL": {
+    "source": "https://www.mtr.com.hk/en/customer/services/timetable_index.html",
+    "effective": "2026-09-13",
+    "minutes": {
+      "HOK-AIR": 24,
+      "KOW-AIR": 22,
+      "TSY-AIR": 14,
+      "HOK-AWE": 28,
+      "KOW-AWE": 25,
+      "TSY-AWE": 18,
+      "AIR-AWE": 2
+    }
+  },
+  "DRL": {
+    "source": "https://www.mtr.com.hk/archive/corporate/en/investor/sec/2005_form20f/d20f.htm",
+    "historicalEstimate": true,
+    "minutes": { "DIS-SUN": 3.5 }
+  }
+}

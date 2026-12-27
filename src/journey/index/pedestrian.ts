@@ -1,4 +1,6 @@
 import exits from '../../data/mtr_exits.json';
+import positions from '../../data/mtr_positions.json';
+import places from '../../data/places.json';
 import { haversineMeters } from '../graph/travelTime';
 import type { Coordinate } from '../model/types';
 import type { IndexedHub, JourneyIndexBundle, JourneyPoint, JourneyWalk, IndexedJourneyLeg } from './types';
@@ -15,8 +17,8 @@ const asPoint = (p: Point): JourneyPoint => ({
   ...('stationEntrance' in p && p.stationEntrance && { stationEntrance: true }),
 });
 
-function portals(station: Point) {
-  const code = stationCode(station);
+function portals(station: Point | string) {
+  const code = typeof station === 'string' ? station : stationCode(station);
   if (!code) return [];
   const rows = (exits as Record<string, (number | string)[][]>)[code] || [];
   return rows.map(([name, lat, lng]) => ({
@@ -25,6 +27,99 @@ function portals(station: Point) {
     lng: Number(lng),
     stationEntrance: true,
   }));
+}
+
+// A saved station pin means an entrance for a street journey. Never route a
+// non-passenger through the paid Central / Hong Kong interchange passage.
+const stationPins = Object.entries(positions).map(([code, [lat, lng]]) => ({ code, lat, lng }));
+function pinCode(point: JourneyPoint) {
+  return stationPins.find(pin => Math.abs(pin.lat - point.lat) < 0.00001 && distance(pin, point) < 1)?.code;
+}
+
+export async function connectedStationWalk(
+  from: JourneyPoint, to: JourneyPoint, atMs: number, route: RouteWalking,
+): Promise<JourneyWalk | undefined> {
+  const origin = pinCode(from), destination = pinCode(to);
+  if ((!origin && !destination) || origin === destination) return;
+  const starts = origin ? portals(origin) : [from];
+  const ends = destination ? portals(destination) : [to];
+  const pairs = starts.flatMap(a => ends.map(b => ({ a, b, gap: distance(a, b) })))
+    .sort((x, y) => x.gap - y.gap);
+  let best: JourneyWalk | undefined;
+  for (const { a, b, gap } of pairs.slice(0, 5)) {
+    if (best?.source === 'routed' && gap > best.meters) break;
+    const walk = await route(a, b, atMs).catch(() => undefined);
+    if (!walk || (gap > 1 && !walk.meters)) continue;
+    if (!best || (walk.source === 'routed' && (best.source !== 'routed' || walk.minutes < best.minutes))) {
+      const exit = [origin && a.name, destination && b.name].filter(Boolean).join(' → ');
+      best = { ...walk, exit };
+    }
+  }
+  return best;
+}
+
+// Verified building links, joined only to their iGeoCom POI pins. A nearby
+// bus pole or arbitrary map tap must use a street route. Floor changes and
+// indoor distances are estimates even when an entrance is documented.
+const mallLinks = [
+  // https://www.cityplaza.com/en/location-and-parking/how-to-get-here
+  { venue: 'Cityplaza', station: 'TAK', gates: /^[DE]\d?$/, opens: 360, closes: 1440 },
+  // https://ifc.com.hk/en/mall/location/
+  { venue: 'IFC Mall', station: 'HOK', gates: /^F$/ },
+  // https://www.pacificplace.com.hk/en/locationandparking
+  { venue: 'Pacific Place Mall', station: 'ADM', gates: /^F$/ },
+  // https://office.timessquare.com.hk/location/
+  { venue: 'Times Square', station: 'CAB', gates: /^A$/ },
+].flatMap(link => places.filter(([, en]) => en === link.venue)
+  .map(([, , lat, lng]) => ({ ...link, lat: Number(lat), lng: Number(lng) })));
+
+function hkMinute(atMs: number) {
+  const date = new Date(atMs + 8 * 3600000);
+  return date.getUTCHours() * 60 + date.getUTCMinutes();
+}
+
+// https://www.mtr.com.hk/en/customer/services/aestations_hk.html
+// Central (1) opens 05:56–01:14 and Hong Kong (44) 05:40–01:24.
+// https://www.mtr.com.hk/en/customer/services/service_hours_search.php?query_type=search&station=1
+// https://www.mtr.com.hk/en/customer/services/service_hours_search.php?query_type=search&station=44
+function linkedStation(code: string, atMs?: number) {
+  if (atMs == null || (code !== 'CEN' && code !== 'HOK')) return;
+  const time = hkMinute(atMs);
+  if (time < 356 && time >= 64) return; // allow ten minutes to clear the passage
+  return stationPins.find(pin => pin.code === (code === 'CEN' ? 'HOK' : 'CEN'));
+}
+
+function indoorConnection(a: Point, b: Point, atMs: number): JourneyWalk | undefined {
+  const entering = !!stationCode(b);
+  const station = entering ? b : a;
+  const other = entering ? a : b;
+  const code = stationCode(station);
+  if (!code || 'members' in other || other.stationEntrance) return;
+  const peer = linkedStation(code, atMs);
+  if (peer && distance(other, peer) < 1) {
+    const meters = Math.round(distance(station, peer) * 1.1);
+    const minutes = 1.25 + meters / 70;
+    return { meters, minutes, insideMinutes: minutes, geometry: [asPoint(a), asPoint(b)], source: 'estimated' };
+  }
+  const mall = mallLinks.find(link => (link.station === code || link.station === peer?.code)
+    && distance(other, link) < 1);
+  if (!mall) return;
+  const gate = portals(mall.station).filter(p => mall.gates.test(p.name))
+    .sort((p, q) => distance(p, other) - distance(q, other))[0];
+  if (!gate) return;
+  const via = peer && mall.station === peer.code ? peer : undefined;
+  const path = [asPoint(station), ...(via ? [via] : []), gate, other];
+  const concourse = via ? distance(station, via) * 1.1 + distance(via, gate) : distance(station, gate);
+  const insideMinutes = 1.25 + concourse / 70;
+  const buildingMeters = Math.ceil(distance(gate, other) * 1.2);
+  const minutes = insideMinutes + buildingMeters / 65;
+  const time = hkMinute(atMs);
+  if ((mall.opens != null && time < mall.opens) || (mall.closes != null && time + minutes > mall.closes)) return;
+  return {
+    meters: Math.round(concourse) + buildingMeters, minutes, insideMinutes, buildingMeters,
+    source: 'estimated', exit: via ? via.code + ' ' + gate.name : gate.name,
+    geometry: entering ? path.reverse() : path,
+  };
 }
 
 // Generate only rail-road links. Include single-service stops and termini, which
@@ -67,42 +162,50 @@ export function stationLinks(index: JourneyIndexBundle): Map<string, IndexedHub[
   return result;
 }
 
-function approaches(a: Point, b: Point) {
+function approaches(a: Point, b: Point, atMs?: number) {
   const entering = !!stationCode(b);
   const station = entering ? b : a;
   const street = entering ? a : b;
-  if (distance(a, b) < 20) return [];
-  return portals(station)
+  const code = stationCode(station);
+  if (!code || distance(a, b) < 20) return [];
+  const peer = linkedStation(code, atMs);
+  const options = (via?: typeof peer) => portals(via?.code || code)
     .map((gate) => {
-      const insideMeters = Math.round(distance(station, gate));
+      const insideMeters = Math.round(via ? distance(station, via) * 1.1 + distance(via, gate) : distance(station, gate));
       // The map has the entrance and station centre, not a full indoor floor plan.
       const insideMinutes = 1.25 + insideMeters / 70;
       const outside = distance(gate, street);
-      return { gate, insideMeters, insideMinutes, outside, entering };
+      return { gate, insideMeters, insideMinutes, outside, entering, via };
     })
     .sort((x, y) => x.outside + 0.4 * x.insideMeters - y.outside - 0.4 * y.insideMeters);
+  const own = options();
+  if (!peer || distance(peer, street) >= distance(station, street)) return own;
+  return [...own.slice(0, 2), ...options(peer).slice(0, 3)];
 }
 
 type Approach = ReturnType<typeof approaches>[number];
 function includeStation(walk: JourneyWalk, a: Point, b: Point, entry?: Approach): JourneyWalk {
   if (!entry) return walk;
   const geometry = walk.geometry?.slice() || [];
-  if (entry.entering) geometry.push(asPoint(b));
-  else geometry.unshift(asPoint(a));
+  const via = entry.via ? [entry.via] : [];
+  if (entry.entering) geometry.push(...via, asPoint(b));
+  else geometry.unshift(asPoint(a), ...via);
   return {
     ...walk,
     geometry,
-    exit: entry.gate.name,
+    exit: entry.via ? entry.via.code + ' ' + entry.gate.name : entry.gate.name,
     insideMinutes: entry.insideMinutes,
     meters: walk.meters + entry.insideMeters,
     minutes: walk.minutes + entry.insideMinutes,
   };
 }
 
-export function estimateWalk(a: Point, b: Point): JourneyWalk {
+export function estimateWalk(a: Point, b: Point, atMs?: number): JourneyWalk {
   if (distance(a, b) < 1) {
     return { meters: 0, minutes: 0, source: 'routed' };
   }
+  const indoor = atMs == null ? undefined : indoorConnection(a, b, atMs);
+  if (indoor) return indoor;
   const entry = approaches(a, b)[0];
   const meters = Math.round((entry?.outside ?? distance(a, b)) * 1.35);
   const geometry = [asPoint(a), ...(entry ? [entry.gate] : []), asPoint(b)];
@@ -126,7 +229,9 @@ export async function routeWalk(
   atMs?: number,
 ): Promise<JourneyWalk> {
   if (stationCode(a) && stationCode(b) && distance(a, b) < 1) return estimateWalk(a, b);
-  const entries = approaches(a, b);
+  const indoor = atMs == null ? undefined : indoorConnection(a, b, atMs);
+  if (indoor && !indoor.exit) return indoor;
+  const entries = approaches(a, b, atMs);
   const query = async (entry?: Approach) => {
     const from = entry && !entry.entering ? entry.gate : asPoint(a);
     const to = entry?.entering ? entry.gate : asPoint(b);
@@ -138,16 +243,17 @@ export async function routeWalk(
     }
     return null;
   };
-  const walk = await query(entries[0]);
+  const first = await query(entries[0]);
+  const walk = indoor && (first?.source !== 'routed' || first.minutes >= indoor.minutes) ? indoor : first;
   if (
     entries[1] &&
-    (!walk ||
+    !indoor && (!walk || walk.startGapMeters || walk.endGapMeters || entries.some(e => e.via) ||
       (walk.source === 'routed' && walk.meters - entries[0].insideMeters > entries[0].outside * 1.6 + 70))
   ) {
-    const alternatives = await Promise.all(entries.slice(1, 3).map(query));
+    const alternatives = await Promise.all(entries.slice(1, entries.some(e => e.via) ? 5 : 3).map(query));
     let best = walk;
     for (const alternate of alternatives) {
-      if (alternate?.source === 'routed' && (!best || alternate.minutes < best.minutes)) best = alternate;
+      if (alternate?.source === 'routed' && (!best || best.source !== 'routed' || alternate.minutes < best.minutes)) best = alternate;
     }
     if (best) return best;
   }

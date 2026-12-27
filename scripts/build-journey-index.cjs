@@ -1,5 +1,6 @@
 const { createHash } = require('node:crypto');
 const railTimes = require('../src/data/mtr_hours.json');
+const publishedRailTimes = require('../src/data/mtr_ride_times.json');
 const intervalData = require('../src/data/bus_intervals.json');
 const busTimes = require('../src/data/bus_times.json');
 const fs = require('node:fs');
@@ -71,21 +72,44 @@ function estimateLegMinutes(from, to, provider) {
   return Math.max(1, ((km * config.circuity) / config.kmh) * 60 + config.dwell);
 }
 
-// Infer adjacent running times from the same last train passing two stations.
-// Compare both directions to reduce the effect of minute rounding. Never compare
-// different termini, and fall back to the distance model when there is no match.
-function railSectionMinutes(line, a, b) {
+function median(values) {
+  values.sort((x, y) => x - y);
+  return (values[Math.floor(values.length / 2)] + values[Math.floor((values.length - 1) / 2)]) / 2;
+}
+
+// First trains can originate midway along a line, and a last train can
+// wait for a connection. Only compare departures moving towards a shared
+// terminus on this branch. Use first trains to resolve conflicting samples.
+function railSectionMinutes(line, stops, index, railBranches) {
+  const a = stops[index - 1].stopId;
+  const b = stops[index].stopId;
+  const published = publishedRailTimes[line]?.minutes;
+  const section = published?.[a + '-' + b] ?? published?.[b + '-' + a];
+  if (section != null && !publishedRailTimes[line].historicalEstimate) return section;
   const times = railTimes[line] || {};
-  const deltas = [];
+  const first = [], last = [], through = [];
   for (const [dest, hours] of Object.entries(times[a] || {})) {
     const other = times[b]?.[dest];
     if (!other) continue;
-    const delta = Math.abs(other[1] - hours[1]);
-    if (delta >= 1 && delta <= 15) deltas.push(delta);
+    // Include trains on a shared trunk even if they diverge after this pair.
+    // Both Lo Wu and Lok Ma Chau trains use the same track south of Sheung Shui.
+    const direction = railBranches.get(line + ':' + a + ':' + b)?.get(dest);
+    if (!direction) {
+      // A shuttle may also run through beyond its listed terminus. Only
+      // retain corroborated times as a last resort when there is no match.
+      const start = other[0] - hours[0], finish = other[1] - hours[1];
+      if (Math.abs(start - finish) <= 1 && Math.abs(finish) >= 1 && Math.abs(finish) <= 15)
+        through.push(Math.abs(finish));
+      continue;
+    }
+    for (const [which, samples] of [first, last].entries()) {
+      const delta = (other[which] - hours[which]) * direction;
+      if (delta >= 1 && delta <= 15) samples.push(delta);
+    }
   }
-  if (!deltas.length) return null;
-  deltas.sort((x, y) => x - y);
-  return (deltas[Math.floor(deltas.length / 2)] + deltas[Math.floor((deltas.length - 1) / 2)]) / 2;
+  if (!last.length) return first.length ? median(first) : through.length ? median(through) : section ?? null;
+  if (Math.max(...last) - Math.min(...last) <= 1 || !first.length) return median(last);
+  return median([...last, ...first]);
 }
 
 function stableHash(input) {
@@ -291,8 +315,18 @@ function buildJourneyIndex(topologies, options = {}) {
     }
   }
 
-  for (const [routeKey, links] of grouped.entries()) {
+  const railBranches = new Map();
+  for (const links of grouped.values()) {
     links.sort((a, b) => a.seq - b.seq);
+    if (links[0]?.provider !== 'MTR') continue;
+    for (let i = 1; i < links.length; i++) {
+      const key = links[0].route + ':' + links[i - 1].stopId + ':' + links[i].stopId;
+      const directions = railBranches.get(key) || new Map();
+      links.forEach(({ stopId }, j) => directions.set(stopId, j >= i ? 1 : -1));
+      railBranches.set(key, directions);
+    }
+  }
+  for (const [routeKey, links] of grouped.entries()) {
     const first = links[0];
     const hubIds = [];
     const stopOverrides = {};
@@ -313,7 +347,7 @@ function buildJourneyIndex(topologies, options = {}) {
       const previous = hubById.get(hubIds[index - 1]);
       const current = hubById.get(hubIds[index]);
       const railMinutes = first.provider === 'MTR'
-        ? railSectionMinutes(first.route, links[index - 1].stopId, links[index].stopId) : null;
+        ? railSectionMinutes(first.route, links, index, railBranches) : null;
       const segment = railMinutes ?? (previous && current ? estimateLegMinutes(previous, current, first.provider) : 3);
       cumulativeMinutes.push(Number((cumulativeMinutes[index - 1] + segment).toFixed(3)));
     }

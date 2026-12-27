@@ -3,6 +3,12 @@ import TestRenderer, { act } from 'react-test-renderer';
 
 let mockNavigationState: any;
 let mockLocationState: any;
+const mockForegroundTimer = jest.fn();
+jest.mock('@/src/hooks/useForegroundTimer', () => ({
+  useForegroundTimer: (...args: unknown[]) => mockForegroundTimer(...args),
+}));
+jest.mock('@/src/journey/index/loader', () => ({ loadTransitNetwork: async () => ({}) }));
+jest.mock('@/src/journey/index/navigationDepartures', () => ({ navigationDepartures: async () => [1234] }));
 
 jest.mock('react-native', () => {
   const ReactModule = jest.requireActual('react');
@@ -23,7 +29,7 @@ jest.mock('react-native', () => {
 });
 
 jest.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 
 jest.mock('@/src/stores/navigationStore', () => ({
@@ -50,8 +56,9 @@ jest.mock('@/src/components/LiveJourneyPanel', () => {
   return { LiveJourneyPanel: () => ReactModule.createElement('LiveJourneyPanel') };
 });
 
-import { Text } from 'react-native';
+import { Linking, Text } from 'react-native';
 import { NavigationModal } from '../NavigationModal';
+import { GoogleMapsLink } from '../GoogleMapsLink';
 import { TransitMap } from '../TransitMap';
 
 function optionWithTarget(lat: number, lng: number) {
@@ -75,7 +82,10 @@ function renderedText(renderer: TestRenderer.ReactTestRenderer): string[] {
 
 describe('NavigationModal map availability', () => {
   beforeEach(() => {
+    mockForegroundTimer.mockClear();
     mockNavigationState = {
+      tick: jest.fn(),
+      setDepartures: jest.fn(),
       option: optionWithTarget(22.3, 114.2),
       destination: { lat: 22.32, lng: 114.22, name: 'End' },
       phase: 'walkingToTransit',
@@ -93,6 +103,22 @@ describe('NavigationModal map availability', () => {
     };
   });
 
+  it('uses separate foreground clocks for countdown and real departures, only fetching before boarding', async () => {
+    let renderer: TestRenderer.ReactTestRenderer;
+    act(() => {
+      renderer = TestRenderer.create(<NavigationModal visible starting={false} onClose={() => undefined} />);
+    });
+    expect(mockForegroundTimer).toHaveBeenCalledWith(mockNavigationState.tick, 1_000, true);
+    const eta = mockForegroundTimer.mock.calls.find(([, delay]) => delay === 30_000);
+    expect(eta?.[2]).toBe(true);
+    await act(async () => { eta![0](); });
+    expect(mockNavigationState.setDepartures).toHaveBeenCalledWith([1234]);
+    mockNavigationState.phase = 'riding';
+    act(() => renderer!.update(<NavigationModal visible starting={false} onClose={() => undefined} />));
+    expect(mockForegroundTimer).toHaveBeenCalledWith(expect.any(Function), 30_000, false);
+    act(() => renderer!.unmount());
+  });
+
   it('does not render a map when the active target coordinates are invalid', () => {
     mockNavigationState.option = optionWithTarget(0, 0);
     mockNavigationState.currentPosition = { lat: 22.3, lng: 114.2 };
@@ -105,8 +131,83 @@ describe('NavigationModal map availability', () => {
 
     const text = renderedText(renderer!);
     expect(text).toContain('navigation.targetUnavailable');
+    expect(renderer!.root.findAllByType(GoogleMapsLink)).toHaveLength(0);
     expect(text).not.toContain('journey.nativeMapTitle');
     act(() => renderer!.unmount());
+  });
+
+  it('allows walking to the boarding pole while locating and after denial, without disclosing GPS', () => {
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(<NavigationModal visible starting onClose={() => undefined} />); });
+    const link = () => renderer.root.findByType(GoogleMapsLink).props;
+    expect(link().action).toBe('walk');
+    expect(link().destination).toEqual({ lat: 22.3, lng: 114.2 });
+    expect(link()).not.toHaveProperty('origin');
+    mockLocationState.status = 'denied';
+    mockLocationState.error = 'denied';
+    act(() => renderer.update(<NavigationModal visible starting={false} onClose={() => undefined} />));
+    expect(link().destination).toEqual({ lat: 22.3, lng: 114.2 });
+    expect(renderedText(renderer)).toContain('location.errors.denied');
+    mockLocationState.status = 'tracking';
+    mockLocationState.error = null;
+    mockNavigationState.currentPosition = { lat: 22.28, lng: 114.16 };
+    mockLocationState.latestSample = { position: mockNavigationState.currentPosition, timestampMs: Date.now(), accuracyMeters: 8 };
+    act(() => renderer.update(<NavigationModal visible starting={false} onClose={() => undefined} />));
+    expect(link()).not.toHaveProperty('origin');
+    expect(link().destination).toEqual({ lat: 22.3, lng: 114.2 });
+    act(() => renderer.root.findByProps({ accessibilityRole: 'link' }).props.onPress());
+    const url = new URL((Linking.openURL as jest.Mock).mock.calls[0][0]);
+    expect(url.searchParams.get('destination')).toBe('22.3,114.2');
+    expect(url.searchParams.has('origin')).toBe(false);
+    expect(url.searchParams.get('travelmode')).toBe('walking');
+    expect(url.searchParams.get('dir_action')).toBe('navigate');
+    act(() => renderer.unmount());
+  });
+
+  it('uses the planned MTR entrance, including a connected Central / Hong Kong entrance', () => {
+    const ride = mockNavigationState.option.itinerary.legs[0];
+    Object.assign(ride, { provider: 'MTR', boardStopId: 'CEN', fromLat: 22.28215, fromLng: 114.15768 });
+    mockNavigationState.option.access = { exit: 'HOK F' };
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(<NavigationModal visible starting={false} onClose={() => undefined} />); });
+    expect(renderer.root.findByType(GoogleMapsLink).props.destination).toEqual({ lat: 22.28527, lng: 114.15848 });
+    act(() => renderer.unmount());
+  });
+
+  it('changes the destination at transfer and on the final walk, never showing walking directions on the ride', () => {
+    const legs = mockNavigationState.option.itinerary.legs;
+    legs.push(
+      { kind: 'transfer', toHubId: 'C', walk: { exit: 'A' } },
+      { ...legs[0], fromHubId: 'C', fromLat: 22.28215, fromLng: 114.15768, provider: 'MTR', boardStopId: 'CEN' }
+    );
+    mockNavigationState.option.egress = { exit: 'A', insideMinutes: 2 };
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(<NavigationModal visible starting={false} onClose={() => undefined} />); });
+    const change = (phase: string, activeLegIndex: number) => {
+      Object.assign(mockNavigationState, { phase, activeLegIndex });
+      act(() => renderer.update(<NavigationModal visible starting={false} onClose={() => undefined} />));
+      return renderer.root.findAllByType(GoogleMapsLink);
+    };
+    expect(change('waiting', 0)).toHaveLength(0);
+    expect(change('riding', 0)).toHaveLength(0);
+    expect(change('walkingTransfer', 1)[0].props.destination).toEqual({ lat: 22.28277, lng: 114.15788 });
+    expect(change('riding', 1)).toHaveLength(0);
+    expect(change('walkingToDestination', 1)[0].props.destination).toEqual({ lat: 22.32, lng: 114.22 });
+    expect(change('arrived', 1)).toHaveLength(0);
+    act(() => renderer.unmount());
+  });
+
+  it('guides a walk-only passenger to the selected destination entrance', () => {
+    mockNavigationState.phase = 'walkingToDestination';
+    mockNavigationState.destination = { name: 'Hong Kong', lat: 22.28467, lng: 114.15822 };
+    mockNavigationState.option = { walkOnly: true, itinerary: { legs: [] }, egress: { exit: 'A → F' } };
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(<NavigationModal visible starting={false} onClose={() => undefined} />); });
+    expect(renderer.root.findByType(GoogleMapsLink).props.destination).toEqual({ lat: 22.28527, lng: 114.15848 });
+    mockNavigationState.destination = { ...mockNavigationState.destination, currentLocation: true };
+    act(() => renderer.update(<NavigationModal visible starting={false} onClose={() => undefined} />));
+    expect(renderer.root.findAllByType(GoogleMapsLink)).toHaveLength(0);
+    act(() => renderer.unmount());
   });
 
   it('shows the location error instead of an indefinite locating state', () => {

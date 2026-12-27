@@ -33,7 +33,7 @@ export function journeyMapLayers(id: string, geometry: JourneyGeometryPoint[]) {
     points.push({ ...point, id: id + ':point:' + index, kind: point.kind });
   });
   if (first < 0 || last === first) {
-    paths.push({ id, points: geometry });
+    paths.push({ id, points: geometry, ...(first < 0 && id === 'walk-only' && {dashed:true}) });
   } else {
     if (!sameLocation(start, geometry[first])) {
       paths.push({ id: id + ':access', points: geometry.slice(0, first + 1), dashed: true });

@@ -232,10 +232,9 @@ test('measured sections use local boarding time, retain missing data and do not 
   }
 });
 
-test('real walking tiles and default feeder shortcuts work without any prior route number', async (t) => {
+test('real walking tiles and minibus connections work without any prior route number', async (t) => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const { minibusSuggestions } = require('../../.core-test-dist/journey/index/suggestions');
   const old = global.fetch;
   t.after(() => {
     global.fetch = old;
@@ -257,17 +256,17 @@ test('real walking tiles and default feeder shortcuts work without any prior rou
       .filter((l) => l.kind === 'ride')
       .map((l) => l.route.split('~')[0])
       .join('>');
-  const shortcuts = (rows) => minibusSuggestions(rows).flatMap((g) => g.options);
+  const minibuses = (rows) => rows.filter(o => o.itinerary.legs.some(l=>l.provider==='GMB'));
   const campus = await plan(22.41951, 114.20516, 22.37994, 114.20129);
-  const toBus = shortcuts(campus).find((o) => lines(o) === '28K>A41');
-  assert.ok(toBus, shortcuts(campus).map(lines).join(' '));
+  const toBus = minibuses(campus).find((o) => lines(o) === '28K>A41');
+  assert.ok(toBus, minibuses(campus).map(lines).join(' '));
   assert.ok(toBus.itinerary.legs[1].walk.meters < 100);
   assert.match(toBus.itinerary.legs[2].fromNameTc, /希爾頓/);
   // After the longer walk a peak-only departure can be missed. The
   // regular pattern serving the same stop pair should still be available.
   const peak = await plan(22.41951, 114.20516, 22.37994, 114.20129, Date.parse('2026-12-21T17:45:00+08:00'));
-  assert.ok(shortcuts(peak).some(o => lines(o) === '28K>A41'));
-  const toRail = shortcuts(await plan(22.24956, 114.15436, 22.28121, 114.1284)).find(
+  assert.ok(minibuses(peak).some(o => lines(o) === '28K>A41'));
+  const toRail = minibuses(await plan(22.24956, 114.15436, 22.28121, 114.1284)).find(
     (o) => lines(o) === '39C>SIL>ISL',
   );
   assert.ok(toRail);

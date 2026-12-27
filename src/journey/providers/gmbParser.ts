@@ -61,10 +61,10 @@ export async function fetchGmbStopEta(
   const routeSeq = bound === 'I' ? 2 : 1;
   const response = await request(
     'https://data.etagmb.gov.hk/eta/route-stop/' + routeId + '/' + routeSeq + '/' + stopSeq
-  ) as { data?: { stop_id?: number | string } };
+  ) as { generated_timestamp?: string; data?: { stop_id?: number | string } };
   if (response?.data?.stop_id != null && String(response.data.stop_id) !== stopId) return [];
   return parseGmbEtaResponse(response, { routeId, routeSeq, stopSeq }).map(row => ({
     route, bound: bound === 'I' ? 'I' : 'O', stopId, eta: row.eta, provider: 'GMB',
-    remark_en: row.remarks_en, remark_tc: row.remarks_tc,
+    remark_en: row.remarks_en, remark_tc: row.remarks_tc, stopSeq, dataTimestamp: response?.generated_timestamp,
   }));
 }

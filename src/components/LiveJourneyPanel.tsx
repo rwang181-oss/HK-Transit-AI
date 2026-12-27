@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigationStore } from '@/src/stores/navigationStore';
 import { COLORS } from '@/src/utils/constants';
+import { formatPublicRouteCode, railLineName } from '@/src/journey/providers/routeDisplay';
 
 function formatClock(timestamp: number, locale: string): string {
   return new Intl.DateTimeFormat(locale === 'en' ? 'en-HK' : 'zh-HK', {
@@ -16,6 +17,7 @@ export function LiveJourneyPanel({ embedded = false }: { embedded?: boolean }) {
   const { t, i18n } = useTranslation();
   const {
     phase,
+    activeLegIndex,
     option,
     destination,
     speed,
@@ -43,6 +45,17 @@ export function LiveJourneyPanel({ embedded = false }: { embedded?: boolean }) {
     );
   }
   if (phase === 'idle' || !option || !destination) return null;
+  const en = i18n.language === 'en';
+  const walking = phase === 'walkingToTransit' || phase === 'walkingTransfer' || phase === 'walkingToDestination';
+  const ride = option.itinerary.legs.filter(leg => leg.kind === 'ride')[activeLegIndex];
+  const routeName = ride?.provider === 'MTR' ? railLineName(ride.route, en)
+    : ride ? formatPublicRouteCode(ride.provider, ride.route) : '';
+  const seconds = Math.max(0, Math.ceil(liveWaitMinutes * 60));
+  const countdown = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  const nextAction = phase === 'waiting' ? (en ? 'I’m on board' : '我已上車')
+    : phase === 'riding' ? (en ? 'I’ve alighted' : '我已下車')
+    : phase === 'walkingToDestination' ? (en ? 'I’ve arrived' : '我已到達')
+    : (en ? 'I’m at the stop' : '我已到站');
 
   return (
     <View style={[styles.panel, embedded && styles.panelEmbedded]}>
@@ -55,7 +68,7 @@ export function LiveJourneyPanel({ embedded = false }: { embedded?: boolean }) {
       </View>
 
       <Text style={styles.destination} numberOfLines={1}>{destination.name}</Text>
-      {liveArrival ? (
+      {liveArrival && phase !== 'arrived' ? (
         <View style={styles.arrivalRow}>
           <Text style={styles.remaining}>{liveArrival.remainingMinutes}</Text>
           <Text style={styles.remainingUnit}>{t('navigation.minutesRemaining')}</Text>
@@ -69,7 +82,7 @@ export function LiveJourneyPanel({ embedded = false }: { embedded?: boolean }) {
         </View>
       ) : null}
 
-      <View style={styles.speedRow}>
+      {walking && <View style={styles.speedRow}>
         <Text style={styles.speedLabel}>{t('navigation.walkingSpeed')}</Text>
         <Text style={styles.speedValue}>{(speed.speedMps * 3.6).toFixed(1)} km/h</Text>
         <Text style={styles.speedConfidence}>
@@ -77,12 +90,15 @@ export function LiveJourneyPanel({ embedded = false }: { embedded?: boolean }) {
             ? t('navigation.recalibrated')
             : t('navigation.collectingSpeed')}
         </Text>
-      </View>
+      </View>}
 
       {phase === 'walkingToTransit' || phase === 'walkingTransfer' || phase === 'waiting' ? (
         <View style={styles.departureCard}>
           <Text style={styles.departureText}>
-            {t('navigation.dynamicWait', { minutes: Math.max(0, Math.ceil(liveWaitMinutes)) })}
+            {routeName} · {phase === 'waiting'
+              ? (en ? 'Next departure' : '下一班車')
+              : (en ? 'Wait after walking' : '到站後等候')}
+            {'  '}{countdown}
           </Text>
           <Text style={styles.departureStatus}>
             {t('navigation.departureStatus', { status: t(`journey.etaStatus.${liveDepartureStatus}`) })}
@@ -93,7 +109,7 @@ export function LiveJourneyPanel({ embedded = false }: { embedded?: boolean }) {
         </View>
       ) : null}
 
-      {error ? (
+      {error && !embedded ? (
         <View style={styles.inlineErrorRow}>
           <Text style={styles.error}>{t(`navigation.errors.${error}`)}</Text>
           <Pressable onPress={() => void retryLocation()}>
@@ -105,7 +121,7 @@ export function LiveJourneyPanel({ embedded = false }: { embedded?: boolean }) {
       <View style={styles.actions}>
         {phase !== 'arrived' ? (
           <Pressable style={styles.advanceButton} onPress={advancePhase}>
-            <Text style={styles.advanceText}>{t('navigation.nextStage')}</Text>
+            <Text style={styles.advanceText}>{nextAction}</Text>
           </Pressable>
         ) : null}
         <Pressable style={styles.stopButton} onPress={stop}>
@@ -143,7 +159,7 @@ const styles = StyleSheet.create({
   speedValue: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   speedConfidence: { color: '#B7F4D8', fontSize: 10, marginLeft: 'auto' },
   departureCard: { marginTop: 13, borderRadius: 12, backgroundColor: '#243B53', padding: 11 },
-  departureText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
+  departureText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600', fontVariant: ['tabular-nums'] },
   departureStatus: { color: '#9FB3C8', fontSize: 10, marginTop: 4 },
   adjustedDeparture: { color: '#FEC84B', fontSize: 11, lineHeight: 16, marginTop: 7 },
   error: { color: '#FDA29B', fontSize: 12, marginTop: 10 },

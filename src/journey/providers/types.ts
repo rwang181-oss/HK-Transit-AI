@@ -42,6 +42,9 @@ export interface ETA {
   bound: 'O' | 'I';
   stopId: string;
   eta: string; // ISO timestamp
+  destCode?: string;
+  stopSeq?: number;
+  dataTimestamp?: string;
   dest_en?: string;
   dest_tc?: string;
   provider: ProviderId;

@@ -69,6 +69,10 @@ export default function MapPickerScreen() {
   }>();
   const setPending = useMapPickerStore((state) => state.setPending);
   const locateOnce = useLocationStore((state) => state.locateOnce);
+  const [locating, setLocating] = useState(false);
+  const [locateError, setLocateError] = useState('');
+  const [accuracy, setAccuracy] = useState<number | null>(null);
+  const locationRevision = useRef(0);
   const mapContainerRef = useRef<View>(null);
   const mapRef = useRef<any>(null);
   const centerRef = useRef(DEFAULT_CENTER);
@@ -138,6 +142,12 @@ export default function MapPickerScreen() {
           markerZoomAnimation: false,
         });
         retryTiles.current = addStreetTiles(L, map, failed => { if (!disposed) setMapError(failed); });
+        map.on('dragstart', () => {
+          locationRevision.current++;
+          setLocating(false);
+          setAccuracy(null);
+          setLocateError('');
+        });
         map.on('moveend', () => {
           const centerValue = map.getCenter();
           centerRef.current = { lat: centerValue.lat, lng: centerValue.lng };
@@ -160,6 +170,7 @@ export default function MapPickerScreen() {
 
     return () => {
       disposed = true;
+      locationRevision.current++;
       if (addressTimer.current) clearTimeout(addressTimer.current);
       lookup.current?.abort();
       lookup.current = null;
@@ -170,12 +181,22 @@ export default function MapPickerScreen() {
   }, [initialCenter, updateAddress]);
 
   const goToMyLocation = async () => {
+    const request = ++locationRevision.current;
+    setLocating(true);
+    setLocateError('');
+    setAccuracy(null);
     const sample = await locateOnce();
-    if (!sample || !mapRef.current) return;
+    if (request !== locationRevision.current || !mapRef.current) return;
+    setLocating(false);
+    if (!sample) {
+      setLocateError(useLocationStore.getState().requestError || 'failed');
+      return;
+    }
+    setAccuracy(sample.accuracyMeters);
     mapRef.current.setView(
       [sample.position.lat, sample.position.lng],
       17,
-      { animate: true, duration: 0.25 }
+      { animate: false }
     );
   };
 
@@ -243,8 +264,9 @@ export default function MapPickerScreen() {
           <Text style={styles.title} numberOfLines={1}>
             {target === 'from' ? t('journey.mapPickerSelectFrom') : t('journey.mapPickerSelectTo')}
           </Text>
-          <Pressable accessibilityRole="button" style={styles.roundButton} onPress={goToMyLocation}>
-            <Text style={styles.locationText}>◎</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t('journey.myLocation')}
+            style={styles.roundButton} disabled={!mapReady || locating} onPress={goToMyLocation}>
+            {locating ? <ActivityIndicator color={COLORS.jade} /> : <Text style={styles.locationText}>◎</Text>}
           </Pressable>
         </View>
 
@@ -253,6 +275,13 @@ export default function MapPickerScreen() {
           <Text style={styles.credit}>© OpenStreetMap contributors</Text>
         </Pressable>
         <View style={styles.bottomSheet}>
+          {locateError ? (
+            <Pressable accessibilityRole="button" onPress={goToMyLocation}>
+              <Text style={styles.locateError}>{t(`location.errors.${locateError}`)} · {t('common.retry')}</Text>
+            </Pressable>
+          ) : accuracy != null ? (
+            <Text style={styles.accuracy}>{t('navigation.locationAccuracy', { meters: Math.round(accuracy) })}</Text>
+          ) : null}
           <Text style={styles.addressLabel}>{t('journey.mapPickerSelectedLocation')}</Text>
           <View style={styles.addressRow}>
             {geocoding ? <ActivityIndicator size="small" color={COLORS.hkRed} /> : null}
@@ -262,8 +291,8 @@ export default function MapPickerScreen() {
           </View>
           <Pressable
             accessibilityRole="button"
-            disabled={!mapReady || mapError}
-            style={[styles.confirmButton, (!mapReady || mapError) && styles.confirmDisabled]}
+            disabled={!mapReady || mapError || locating}
+            style={[styles.confirmButton, (!mapReady || mapError || locating) && styles.confirmDisabled]}
             onPress={confirm}
           >
             <Text style={styles.confirmText}>{t('journey.mapPickerUseLocation')}</Text>
@@ -296,6 +325,8 @@ const styles = StyleSheet.create({
   roundButton: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.bgRaised },
   backText: { color: COLORS.textPrimary, fontSize: 30, lineHeight: 31, marginTop: -3 },
   locationText: { color: COLORS.jade, fontSize: 21, fontWeight: '800' },
+  locateError: { color: '#9A3412', fontSize: 13, marginBottom: 10 },
+  accuracy: { color: COLORS.jade, fontSize: 13, marginBottom: 8 },
   title: { flex: 1, textAlign: 'center', color: COLORS.textPrimary, fontSize: 15, fontWeight: '800' },
   crosshair: { position: 'absolute', left: '50%', top: '50%', width: 46, height: 46, marginLeft: -23, marginTop: -23, zIndex: 4, alignItems: 'center', justifyContent: 'center' },
   crosshairRing: { position: 'absolute', width: 30, height: 30, borderRadius: 15, borderWidth: 2, borderColor: COLORS.hkRed, backgroundColor: 'rgba(196,18,48,0.10)' },

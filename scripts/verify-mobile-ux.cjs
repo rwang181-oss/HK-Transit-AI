@@ -49,8 +49,8 @@ expect(!result.includes('await loadData()'), 'result page must not build the leg
 expect(!result.includes("useJourneyStore.getState().plan("), 'result page must use progressive planner');
 expect(result.includes('betterResultsAvailable') || result.includes('pendingImprovedOptions'), 'result page must expose pending refined results');
 expect(result.includes('NavigationModal'), 'journey result must present live navigation in a modal');
-expect(result.includes('showRouteMap'), 'journey result map must be optional and rendered after route options');
-expect(result.indexOf('JourneyOptionCard') < result.indexOf('showRouteMap'), 'route cards must appear before the optional map control');
+expect(result.includes('showRouteMap'), 'journey result map must be optional');
+expect(result.includes('{showRouteMap && selected ?') && result.includes('<JourneyOptionCard') && /\[limit,\s*setLimit\] = useState\(5\)/.test(result), 'map starts collapsed and journey list defaults to 5 rows');
 expect(map.includes('addStreetTiles('), 'result map must use the shared street map');
 expect(streetTiles.includes('https://tile.openstreetmap.org/{z}/{x}/{y}.png') &&
   streetTiles.includes('openstreetmap.org/copyright'), 'the shared street map must use the attributed OpenStreetMap service');

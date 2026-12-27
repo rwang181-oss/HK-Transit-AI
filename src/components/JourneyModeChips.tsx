@@ -1,72 +1,52 @@
-import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { JourneyPolicy } from '@/src/journey/model/types';
 import { COLORS } from '@/src/utils/constants';
 
-const POLICIES: JourneyPolicy[] = [
-  'recommended',
-  'direct',
-  'oneTransfer',
-  'fastest',
-  'lessWalking',
-];
+const modes = [
+  ['recommended', '推薦', 'Best'],
+  ['fastest', '最快', 'Fastest'],
+  ['lessWalking', '少步行', 'Less walking'],
+] as const;
 
-interface JourneyModeChipsProps {
+export function JourneyModeChips({
+  value,
+  onChange,
+}: {
   value: JourneyPolicy;
   onChange: (policy: JourneyPolicy) => void;
-}
-
-const LABELS: Record<JourneyPolicy, { en: string; zh: string }> = {
-  recommended: { en: 'Comprehensive', zh: '綜合推薦' },
-  direct: { en: 'Direct first', zh: '直達優先' },
-  oneTransfer: { en: 'At most 1 transfer', zh: '最多一次換乘' },
-  fastest: { en: 'Fastest', zh: '最快' },
-  lessWalking: { en: 'Less walking', zh: '少步行' },
-};
-
-export function JourneyModeChips({ value, onChange }: JourneyModeChipsProps) {
+}) {
   const { i18n } = useTranslation();
-  const language = i18n.language === 'en' ? 'en' : 'zh';
-
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.row}
-    >
-      {POLICIES.map((policy) => {
-        const active = value === policy;
-        return (
-          <Pressable
-            key={policy}
-            accessibilityRole="button"
-            accessibilityState={{ selected: active }}
-            onPress={() => onChange(policy)}
-            style={[styles.chip, active && styles.chipActive]}
-          >
-            <Text style={[styles.label, active && styles.labelActive]}>
-              {LABELS[policy][language]}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </ScrollView>
+    <View style={styles.row}>
+      {modes.map(([key, zh, en]) => (
+        <Pressable
+          key={key}
+          accessibilityRole="button"
+          accessibilityState={{ selected: key === value }}
+          onPress={() => onChange(key)}
+          style={[styles.tab, key === value && styles.selected]}
+        >
+          <Text style={[styles.text, key === value && styles.active]}>
+            {i18n.language === 'en' ? en : zh}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { paddingHorizontal: 14, paddingVertical: 8, gap: 7 },
-  chip: {
-    minHeight: 37,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.bgCard,
-    paddingHorizontal: 12,
+  row: {
+    marginHorizontal: 13,
+    marginVertical: 9,
+    padding: 3,
+    backgroundColor: '#E6EBEF',
+    borderRadius: 13,
     flexDirection: 'row',
-    alignItems: 'center',
   },
-  chipActive: { borderColor: COLORS.jade, backgroundColor: '#E7F6F3' },
-  label: { color: COLORS.textSecondary, fontSize: 12, fontWeight: '600' },
-  labelActive: { color: COLORS.jade, fontWeight: '700' },
+  tab: { flex: 1, minHeight: 39, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
+  selected: { backgroundColor: COLORS.jade },
+  text: { fontWeight: '600', color: '#465970', fontSize: 13, textAlign: 'center' },
+  active: { color: '#fff', fontWeight: '700' },
 });

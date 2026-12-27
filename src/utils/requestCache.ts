@@ -8,7 +8,7 @@ interface CacheEntry<T> {
 }
 
 export interface RequestCache {
-  get<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T>;
+  get<T>(key: string, ttlMs: number, loader: () => Promise<T>, fresh?: boolean): Promise<T>;
   clear(key?: string): void;
 }
 
@@ -18,9 +18,9 @@ export function createRequestCache(options: RequestCacheOptions = {}): RequestCa
   const inFlight = new Map<string, Promise<unknown>>();
 
   return {
-    async get<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
+    async get<T>(key: string, ttlMs: number, loader: () => Promise<T>, fresh = false): Promise<T> {
       const cached = values.get(key) as CacheEntry<T> | undefined;
-      if (cached && cached.expiresAt > now()) return cached.value;
+      if (!fresh && cached && cached.expiresAt > now()) return cached.value;
 
       const pending = inFlight.get(key) as Promise<T> | undefined;
       if (pending) return pending;

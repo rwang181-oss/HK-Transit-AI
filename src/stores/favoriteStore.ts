@@ -1,6 +1,8 @@
+import type { ServiceNote } from '@/src/journey/search/routeCatalog';
 import { create } from 'zustand';
 import { storage } from '@/src/database';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import type { ArrivalQuery } from '@/src/journey/realtime/stopArrivals';
 import type { ProviderId } from '@/src/journey/providers/types';
 import { createKmbServiceVariant } from '@/src/journey/providers/kmbServiceVariant';
 
@@ -11,6 +13,11 @@ export interface RouteIdentity {
   routeVariant?: string;
   serviceType?: number;
   stopId: string;
+  stopSeq?: number;
+  joint?: boolean;
+  partner?: ArrivalQuery;
+  serviceNote?: ServiceNote;
+  terminus?: boolean;
 }
 
 export interface FavoriteRoute extends RouteIdentity {
@@ -22,6 +29,15 @@ export interface FavoriteRoute extends RouteIdentity {
 }
 
 export interface FavoriteStop {
+  provider?: ProviderId;
+  route?: string;
+  bound?: 'O' | 'I';
+  routeVariant?: string;
+  stopSeq?: number;
+  joint?: boolean;
+  partner?: ArrivalQuery;
+  serviceNote?: ServiceNote;
+  terminus?: boolean;
   stopId: string;
   name_en: string;
   name_tc: string;
@@ -39,8 +55,8 @@ interface FavoriteState {
   removeRoute: (identity: RouteIdentity) => void;
   isRouteFavorited: (identity: RouteIdentity) => boolean;
   addStop: (s: FavoriteStop) => void;
-  removeStop: (stopId: string) => void;
-  isStopFavorited: (stopId: string) => boolean;
+  removeStop: (stopId: string, provider?: ProviderId) => void;
+  isStopFavorited: (stopId: string, provider?: ProviderId) => boolean;
 }
 
 function resolvedRouteVariant(identity: RouteIdentity): string | undefined {
@@ -49,6 +65,11 @@ function resolvedRouteVariant(identity: RouteIdentity): string | undefined {
       ? createKmbServiceVariant(Number(identity.serviceType) || 1)
       : undefined
   );
+}
+
+// Old favorites have no sequence. They still identify the saved physical stop.
+function sameVisit(a: RouteIdentity, b: RouteIdentity) {
+  return !a.stopSeq || !b.stopSeq || a.stopSeq === b.stopSeq;
 }
 
 export function migrateFavoriteState(
@@ -101,7 +122,7 @@ export const useFavoriteStore = create<FavoriteState>()(
                 fr.route === identity.route &&
                 fr.bound === identity.bound &&
                 fr.routeVariant === resolvedRouteVariant(identity) &&
-                fr.stopId === identity.stopId
+                fr.stopId === identity.stopId && sameVisit(fr, identity)
               )
           ),
         }));
@@ -114,27 +135,27 @@ export const useFavoriteStore = create<FavoriteState>()(
             fr.route === identity.route &&
             fr.bound === identity.bound &&
             fr.routeVariant === resolvedRouteVariant(identity) &&
-            fr.stopId === identity.stopId
+            fr.stopId === identity.stopId && sameVisit(fr, identity)
         );
       },
 
       addStop: (s) => {
-        if (get().isStopFavorited(s.stopId)) return;
+        if (get().isStopFavorited(s.stopId, s.provider)) return;
         set((state) => ({
           favoriteStops: [...state.favoriteStops, s],
         }));
       },
 
-      removeStop: (stopId) => {
+      removeStop: (stopId, provider = 'KMB') => {
         set((state) => ({
           favoriteStops: state.favoriteStops.filter(
-            (fs) => fs.stopId !== stopId
+            (fs) => fs.stopId !== stopId || (fs.provider ?? 'KMB') !== provider
           ),
         }));
       },
 
-      isStopFavorited: (stopId) => {
-        return get().favoriteStops.some((fs) => fs.stopId === stopId);
+      isStopFavorited: (stopId, provider = 'KMB') => {
+        return get().favoriteStops.some((fs) => fs.stopId === stopId && (fs.provider ?? 'KMB') === provider);
       },
     }),
     {

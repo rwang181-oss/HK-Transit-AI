@@ -261,6 +261,29 @@ function between(
   return best;
 }
 
+// Tiles are versioned public assets. Reuse the browser's cached copy when
+// offline, and retry a transient transport/server error once within the same
+// deadline. Do not retry missing tiles or send coordinates to a demo service.
+async function dataset<T>(url: string, timeout: number): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const request = () => fetch(url, { signal: controller.signal, cache: 'force-cache' });
+    let response = await request().catch(() => null);
+    if (!controller.signal.aborted && (!response || response.status >= 500)) response = await request();
+    if (!response?.ok || !response.body) throw new Error('Walking data unavailable');
+    // Some static servers set Content-Encoding: gzip, in which case fetch
+    // already decompressed the payload. Most serve the original gzip bytes.
+    const bytes = await response.arrayBuffer();
+    const prefix = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
+    if (prefix[0] !== 0x1f || prefix[1] !== 0x8b) return new Response(bytes).json();
+    const stream = new Response(bytes).body!.pipeThrough(new DecompressionStream('gzip'));
+    return new Response(stream).json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Keep a small LRU of decoded neighbourhoods and share concurrent requests.
 const cache = new Map<string, Promise<Graph>>();
 function tile(key: string) {
@@ -270,21 +293,8 @@ function tile(key: string) {
     cache.set(key, cached);
     return cached;
   }
-  const pending = (async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5500);
-    try {
-      const response = await fetch('/HK-Transit-AI/data/footpaths/' + key + '.bin?v=20260916', {
-        signal: controller.signal,
-      });
-      if (!response.ok || !response.body) throw new Error('Footpath tile unavailable');
-      const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
-      const data = (await new Response(stream).json()) as { edges: Edge[] };
-      return makeGraph(data.edges);
-    } finally {
-      clearTimeout(timer);
-    }
-  })();
+  const pending = dataset<{ edges: Edge[] }>('/HK-Transit-AI/data/footpaths/' + key + '.bin?v=20260916', 5500)
+    .then(data => makeGraph(data.edges));
   cache.set(key, pending);
   void pending.catch(() => {
     if (cache.get(key) === pending) cache.delete(key);
@@ -351,22 +361,11 @@ type Building = [[number, number, number, number], [number, number][], number[][
 let entrances: Promise<Building[]> | undefined;
 function loadEntrances() {
   if (entrances) return entrances;
-  entrances = (async (): Promise<Building[]> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2200);
-    try {
-      const response = await fetch('/HK-Transit-AI/data/entrances.bin?v=20261217', {
-        signal: controller.signal,
-      });
-      if (!response.ok || !response.body) throw Error('Entrance data unavailable');
-      const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
-      const data = await new Response(stream).json();
+  entrances = dataset<{ buildings: Building[] }>('/HK-Transit-AI/data/entrances.bin?v=20261217', 2200)
+    .then(data => {
       if (!Array.isArray(data?.buildings)) throw Error('Invalid entrance data');
       return data.buildings;
-    } finally {
-      clearTimeout(timer);
-    }
-  })().catch(() => {
+    }).catch(() => {
     entrances = undefined;
     return [];
   });

@@ -1,6 +1,5 @@
 const assert = require('node:assert/strict');
 
-const comfort = require('../../.core-test-dist/journey/comfort/comfortEngine.js');
 const realtime = require('../../.core-test-dist/journey/realtime/etaEstimator.js');
 const merger = require('../../.core-test-dist/journey/graph/stopMerger.js');
 const gmbParser = require('../../.core-test-dist/journey/providers/gmbParser.js');
@@ -14,48 +13,6 @@ const registeredTests = [];
 function test(name, fn) {
   registeredTests.push({ name, fn });
 }
-
-const dry = { rainIntensity: 'none', temperatureC: 27, uvIndex: 3, isDaylight: true };
-const hot = { rainIntensity: 'none', temperatureC: 33, uvIndex: 10, isDaylight: true };
-const wet = { rainIntensity: 'heavy', temperatureC: 27, uvIndex: 1, isDaylight: true };
-const shortOutdoor = {
-  id: 'short', totalMinutes: 30, walkingMinutes: 5, walkingMeters: 380,
-  waitMinutes: 4, transfers: 0, rideMinutesByProvider: { KMB: 21 }
-};
-const longerIndoor = {
-  id: 'indoor', totalMinutes: 34, walkingMinutes: 2, walkingMeters: 140,
-  waitMinutes: 2, transfers: 1, rideMinutesByProvider: { MTR: 27, KMB: 3 }
-};
-
-
-test('smart mode follows severe weather before general comfort', () => {
-  assert.equal(comfort.smartModeForWeather(wet), 'rain');
-  assert.equal(comfort.smartModeForWeather(hot), 'shade');
-  assert.equal(comfort.smartModeForWeather({ rainIntensity: 'none', temperatureC: 32, uvIndex: 2, isDaylight: true }), 'indoor');
-  assert.equal(comfort.smartModeForWeather(dry), 'recommended');
-});
-
-test('fastest mode prefers the shortest total journey', () => {
-  const ranked = comfort.rankComfortOptions([longerIndoor, shortOutdoor], 'fastest', dry);
-  assert.equal(ranked[0].id, 'short');
-});
-
-test('sun mode can prefer less outdoor walking in strong UV', () => {
-  const ranked = comfort.rankComfortOptions([shortOutdoor, longerIndoor], 'shade', hot);
-  assert.equal(ranked[0].id, 'indoor');
-});
-
-test('rain mode can prefer less outdoor walking in heavy rain', () => {
-  const ranked = comfort.rankComfortOptions([shortOutdoor, longerIndoor], 'rain', wet);
-  assert.equal(ranked[0].id, 'indoor');
-});
-
-test('comfort metrics remain transparent estimates', () => {
-  const metrics = comfort.calculateComfortMetrics(shortOutdoor, hot);
-  assert.equal(metrics.confidence, 'estimated');
-  assert.ok(metrics.outdoorExposureMinutes >= shortOutdoor.walkingMinutes);
-  assert.ok(metrics.reasons.length > 0);
-});
 
 test('walking speed rejects implausible GPS spikes', () => {
   const initial = realtime.createWalkingSpeedState(1.25);

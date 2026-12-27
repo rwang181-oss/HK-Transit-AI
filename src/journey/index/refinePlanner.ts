@@ -1,4 +1,5 @@
-import { expectedWait, matchesLines, rideLeg, runsNear } from './itinerary';
+import { expectedWait, matchesLines, rideLeg, routeStopId, runsNear, servicePeriod } from './itinerary';
+import { estimateRunningTime } from './runningTime';
 import { priceJourney, interchangeWalk, serviceFor } from './timing';
 import { planFastJourney } from './fastPlanner';
 import { connectingJourneys } from './connections';
@@ -60,6 +61,7 @@ export interface RefineJourneyDependencies {
     walkMinutes: number,
     variant?: string,
     stopSeq?: number,
+    alightStopId?: string,
   ) => Promise<RefinementDepartureEstimate>;
   yieldToBrowser?: () => Promise<void>;
   onUpdate?: (option: IndexedJourneyOption) => void;
@@ -153,7 +155,21 @@ function lines(option: IndexedJourneyOption) {
 // remaining slots. Distinct poles and timetable variants of the same public
 // service are compared again after the real walks have been routed.
 function shortlist(initial: IndexedJourneyOption[], options: IndexedJourneyOption[], policy: JourneyPolicy) {
+  // An existing through train serves both platforms. Do not spend a live
+  // lookup or a shortlist slot changing to a slower parallel train. Retain
+  // genuine express connections and journeys beginning at a different hub.
+  const directRail = new Map<string, number>();
+  const endpoints = (row: IndexedJourneyOption) => row.boardHub.id + '>' + row.alightHub.id;
+  for (const row of options) {
+    if (!row.itinerary.isDirect || row.boardProvider !== 'MTR') continue;
+    const key = endpoints(row);
+    directRail.set(key, Math.min(row.totalMinutes, directRail.get(key) ?? Infinity));
+  }
+  const redundant = (row: IndexedJourneyOption) =>
+    row.itinerary.transfers > 0 && row.itinerary.legs.every(leg => leg.provider === 'MTR') &&
+    (directRail.get(endpoints(row)) ?? Infinity) <= row.totalMinutes;
   const ranked = applyJourneyPolicy(options, policy).filter((o) => {
+    if (redundant(o)) return false;
     const route = lines(o);
     return new Set(route).size === route.length;
   });
@@ -167,7 +183,7 @@ function shortlist(initial: IndexedJourneyOption[], options: IndexedJourneyOptio
       candidates.push(row);
     }
   }
-  for (const row of initial) add(row);
+  for (const row of initial) if (!redundant(row)) add(row);
   const two = ranked.find((o) => o.itinerary.transfers === 2 && o.totalMinutes <= best + 22);
   if (two) add(two);
   // A low-walking interchange is often the better choice even when
@@ -504,11 +520,11 @@ async function refineOne(
       )
       .sort((a, b) => gap(a.hub) - gap(b.hub));
     let chosen = ride;
+    let bestCost = ride.minutes + walk.minutes;
     for (const { hub, pos } of nearby.slice(0, 2)) {
       const start = alighting ? ride.fromSeq! : pos,
         end = alighting ? pos : ride.toSeq!;
       const minutes = routeMinutes(route, start, end);
-      if (minutes > chosen.minutes + walk.minutes) continue;
       const proposal = await endpointWalk(
         index,
         point,
@@ -518,13 +534,15 @@ async function refineOne(
         alighting ? afterRide(i) : nowMs,
       );
       const boarding = alighting ? afterRide(i) - ride.minutes * 60000 : nowMs + proposal.minutes * 60000;
-      if (
-        proposal.source !== 'routed' ||
-        !runsNear(route, start, boarding, end) ||
-        proposal.minutes >= walk.minutes ||
-        minutes + proposal.minutes >= chosen.minutes + walk.minutes
-      )
-        continue;
+      if (proposal.source !== 'routed' || !runsNear(route, start, boarding, end) ||
+          proposal.minutes >= walk.minutes) continue;
+      // Compare both poles using the same calibrated ride profile. Otherwise
+      // a skipped detour on the new leg gets counted only for the alternative.
+      const skipped = route.provider === 'CTB' ? servicePeriod(route, start, boarding, end)?.skipped : undefined;
+      const cost = proposal.minutes +
+        (estimateRunningTime(route, start, end, boarding, skipped, index)?.minutes ?? minutes);
+      if (cost >= bestCost) continue;
+      bestCost = cost;
       chosen = rideLeg(
         route,
         index.hubById.get(route.hubs[start])!,
@@ -556,7 +574,10 @@ async function refineOne(
         option.boardStopId,
         access.minutes,
         first.routeVariant,
-        first.provider === 'GMB' && first.fromSeq != null ? first.fromSeq + 1 : undefined,
+        first.fromSeq != null ? first.fromSeq + 1 : undefined,
+        first.toSeq != null
+          ? routeStopId(serviceFor(index, first), first.toSeq, index.hubById.get(first.toHubId)!)
+          : undefined,
       );
   } catch {
     // The timetable still works without live arrivals.
@@ -629,5 +650,21 @@ export async function refineJourneyOptions(
     },
   );
   const priced = enriched.filter((o): o is IndexedJourneyOption => o !== null);
-  return applyJourneyPolicy(priced, policy);
+  // Only replace a short final hop if a verified onward walk from the same
+  // alighting point is already available and no slower, with no extra walk.
+  return applyJourneyPolicy(priced.filter(row => {
+    if (!row.itinerary.transfers || deps.via?.length) return true;
+    const rides = row.itinerary.legs.filter(leg => leg.kind === 'ride');
+    if (rides.at(-1)!.minutes >= 3) return true;
+    return !priced.some(alternative => {
+      if (alternative.itinerary.transfers !== row.itinerary.transfers - 1 ||
+          alternative.alightHub.id !== rides.at(-2)!.toHubId ||
+          alternative.totalMinutes > row.totalMinutes || alternative.walkingMeters > row.walkingMeters ||
+          alternative.egress?.source !== 'routed') return false;
+      return alternative.itinerary.legs.filter(leg => leg.kind === 'ride').every((leg, i) =>
+        leg.provider === rides[i].provider && leg.route === rides[i].route &&
+        leg.bound === rides[i].bound && leg.routeVariant === rides[i].routeVariant &&
+        leg.fromHubId === rides[i].fromHubId && leg.toHubId === rides[i].toHubId);
+    });
+  }), policy);
 }

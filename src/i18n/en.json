@@ -54,18 +54,15 @@
   },
   "journey": {
     "title": "Journey",
-    "heroTitle": "A calmer way across Hong Kong.",
-    "heroSubtitle": "Enter a destination and compare faster, more comfortable, rain-aware and sun-aware public transport journeys.",
     "from": "From",
     "to": "To",
-    "fromPlaceholder": "Current location or starting point",
+    "fromPlaceholder": "Starting point",
     "toPlaceholder": "Where do you want to go?",
     "myLocation": "My location",
     "mapPoint": "Selected map point",
     "swap": "Swap",
-    "plan": "Plan Route",
-    "planComfortRoute": "Search routes",
-    "searchRoutes": "Search routes",
+    "plan": "Plan journey",
+    "searchRoutes": "Plan journey",
     "mapPicker": "Pick on map",
     "mapPickerHomeHint": "Choose a point by moving the map",
     "mapPickerSelectFrom": "Select starting point",
@@ -79,42 +76,16 @@
     "noResultHelp": "Try a nearby destination, choose another map point, or refresh the transport data.",
     "estimates": "Times are estimates",
     "loading": "Searching routes",
-    "loadingSubtitle": "Combining walking, live departure information, transfers and weather comfort.",
     "loadingData": "Preparing route data...",
     "dataError": "The journey data could not be prepared",
     "cachedDataNotice": "Some network data is unavailable, so cached transport data is being used.",
     "searchOrTapMap": "Search for a place or tap the map to set this point.",
     "searching": "Searching Hong Kong places...",
     "localFirst": "Local-first route planning",
-    "promiseWeather": "Weather-aware choices",
-    "promiseRealtime": "Live departure checks",
-    "promiseLocal": "No project server",
     "routeOptions": "Journey options",
-    "choosePreference": "What matters today?",
-    "preferenceHelper": "A dot marks the smart suggestion",
-    "modes": {
-      "recommended": "Comfort pick",
-      "fastest": "Fastest",
-      "shade": "Less sun",
-      "rain": "Less rain",
-      "indoor": "More indoor"
-    },
     "optionsFound_one": "{{count}} route option",
     "optionsFound_other": "{{count}} route options",
-    "sortedBy": "Sorted by {{mode}}",
     "arrive": "Arrive",
-    "outdoorEstimate": "Outdoor ≈ {{minutes}} min",
-    "indoorEstimate": "Indoor transit ≈ {{minutes}} min",
-    "estimatedComfort": "Comfort is an estimate",
-    "reasons": {
-      "lessWalking": "Less walking",
-      "moreIndoorTransit": "More time inside the MTR network",
-      "noTransfer": "No transfer",
-      "shortWait": "Shorter expected wait",
-      "lowerRainExposure": "Lower estimated rain exposure",
-      "lowerSunExposure": "Lower estimated sun exposure",
-      "balancedJourney": "Balanced time and walking"
-    },
     "etaStatus": {
       "live": "Live departure",
       "estimated": "Estimated wait",
@@ -130,7 +101,6 @@
     "hideDetails": "Hide details",
     "approximateGeometry": "Solid lines connect stops. Dashed lines show estimated walks.",
     "estimateTitle": "About these estimates",
-    "estimateDisclosure": "Initial walking and arrival times use local distance estimates and public transport data. Once navigation starts, foreground GPS samples recalibrate the remaining walking time. Covered, shaded and indoor percentages remain proxy estimates until verified pedestrian-segment data is installed.",
     "nativeMapTitle": "Native map handoff ready",
     "nativeMapBody": "The shared journey engine is active. The iOS handoff explains how to replace this fallback with Apple MapKit.",
     "openAppleMaps": "Open in Apple Maps",
@@ -196,19 +166,13 @@
     "open": "Open live journey"
   },
   "location": {
+    "poorAccuracy": "Skipped this reading (±{{meters}} m). Try again or choose a point on the map.",
     "errors": {
       "denied": "Location permission was not granted.",
       "timedOut": "Location could not be confirmed within 12 seconds.",
       "unavailable": "Location is temporarily unavailable.",
-      "failed": "Location could not be retrieved."
-    }
-  },
-  "weather": {
-    "rain": {
-      "none": "Dry",
-      "light": "Light rain",
-      "moderate": "Rain",
-      "heavy": "Heavy rain"
+      "failed": "Location could not be retrieved.",
+      "inaccurate": "Location is imprecise or out of date. Retry or pick a point on the map."
     }
   },
   "providers": {

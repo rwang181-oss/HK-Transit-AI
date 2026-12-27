@@ -44,7 +44,10 @@ interface CacheEntry {
   value: WalkingRoute;
 }
 
-const DEFAULT_ENDPOINT = 'https://valhalla1.openstreetmap.de/route';
+// External pedestrian routing is opt-in. The public Valhalla demo is not a
+// production service, and a fallback request would disclose the rider's pins.
+declare const process: { env: { EXPO_PUBLIC_WALKING_ENDPOINT?: string } };
+const configuredEndpoint = typeof process !== 'undefined' ? process.env.EXPO_PUBLIC_WALKING_ENDPOINT : undefined;
 const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_CACHE_TTL_MS = 24 * 60 * 60_000;
 
@@ -119,7 +122,7 @@ function parseWalkingResponse(payload: unknown, from: Coordinate, to: Coordinate
 
 export function createWalkingRouter(options: WalkingRouterOptions = {}) {
   const fetchImpl = options.fetchImpl || (globalThis.fetch as unknown as FetchLike);
-  const endpoint = options.endpoint || DEFAULT_ENDPOINT;
+  const endpoint = options.endpoint ?? (options.fetchImpl ? '/route' : configuredEndpoint);
   const now = options.now || Date.now;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
@@ -144,7 +147,7 @@ export function createWalkingRouter(options: WalkingRouterOptions = {}) {
   };
 
   const fetchRoute = async (from: Coordinate, to: Coordinate): Promise<WalkingRoute> => {
-    if (!fetchImpl || (options.local && now() < retryRemoteAfter)) return conservativeWalkingRoute(from, to);
+    if (!endpoint || !fetchImpl || now() < retryRemoteAfter) return conservativeWalkingRoute(from, to);
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -175,9 +178,11 @@ export function createWalkingRouter(options: WalkingRouterOptions = {}) {
           units: 'kilometers',
         }),
       });
-      const response = await Promise.race([request, timeout]);
-      if (!response.ok) throw new Error(`Pedestrian route failed: ${response.status}`);
-      return parseWalkingResponse(await response.json(), from, to);
+      const payload = await Promise.race([request.then(response => {
+        if (!response.ok) throw new Error(`Pedestrian route failed: ${response.status}`);
+        return response.json();
+      }), timeout]);
+      return parseWalkingResponse(payload, from, to);
     } catch {
       // Avoid serial timeouts for every interchange during a service outage.
       if (options.local) retryRemoteAfter = now() + 30_000;

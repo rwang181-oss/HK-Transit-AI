@@ -54,18 +54,15 @@
   },
   "journey": {
     "title": "行程",
-    "heroTitle": "在香港，走一條更舒服的路。",
-    "heroSubtitle": "輸入目的地，比較更快、更舒適、少淋雨及少暴曬的公共交通行程。",
     "from": "出發地",
     "to": "目的地",
-    "fromPlaceholder": "目前位置或出發地",
+    "fromPlaceholder": "出發地",
     "toPlaceholder": "你想去哪裡？",
     "myLocation": "我的位置",
     "mapPoint": "地圖選點",
     "swap": "交換",
-    "plan": "規劃路線",
-    "planComfortRoute": "搜尋路線",
-    "searchRoutes": "搜尋路線",
+    "plan": "查行程",
+    "searchRoutes": "查行程",
     "mapPicker": "地圖選址",
     "mapPickerHomeHint": "拖動地圖選擇位置",
     "mapPickerSelectFrom": "選擇起點",
@@ -79,42 +76,16 @@
     "noResultHelp": "可嘗試選擇附近地點、重新在地圖選點，或更新交通資料。",
     "estimates": "時間為估算值",
     "loading": "正在搜尋路線",
-    "loadingSubtitle": "綜合步行、實時到站、換乘及天氣舒適度。",
     "loadingData": "正在準備路線資料……",
     "dataError": "無法準備行程資料",
     "cachedDataNotice": "部分網絡資料暫時不可用，現正使用已快取的交通資料。",
     "searchOrTapMap": "可搜尋地點，或直接點選地圖設定位置。",
     "searching": "正在搜尋香港地點……",
     "localFirst": "本地優先路線計算",
-    "promiseWeather": "按天氣調整",
-    "promiseRealtime": "查詢實時到站",
-    "promiseLocal": "毋須項目伺服器",
     "routeOptions": "行程選擇",
-    "choosePreference": "今天最重視甚麼？",
-    "preferenceHelper": "圓點代表智能建議",
-    "modes": {
-      "recommended": "舒適推薦",
-      "fastest": "最快",
-      "shade": "少暴曬",
-      "rain": "少淋雨",
-      "indoor": "更多室內"
-    },
     "optionsFound_one": "找到 {{count}} 個行程選擇",
     "optionsFound_other": "找到 {{count}} 個行程選擇",
-    "sortedBy": "按「{{mode}}」排序",
     "arrive": "預計到達",
-    "outdoorEstimate": "戶外約 {{minutes}} 分鐘",
-    "indoorEstimate": "室內交通約 {{minutes}} 分鐘",
-    "estimatedComfort": "舒適度為估算",
-    "reasons": {
-      "lessWalking": "步行較少",
-      "moreIndoorTransit": "更多時間在港鐵室內網絡",
-      "noTransfer": "毋須換乘",
-      "shortWait": "預計候車較短",
-      "lowerRainExposure": "預計淋雨時間較少",
-      "lowerSunExposure": "預計暴曬時間較少",
-      "balancedJourney": "時間與步行較平衡"
-    },
     "etaStatus": {
       "live": "實時到站",
       "estimated": "候車時間估算",
@@ -130,7 +101,6 @@
     "hideDetails": "收起詳情",
     "approximateGeometry": "實線連接沿途車站，虛線為估算步行路徑。",
     "estimateTitle": "關於時間及舒適度估算",
-    "estimateDisclosure": "初始步行及到達時間由本地距離估算與公共交通資料組成。開始導航後，系統會以應用程式前台收到的 GPS 移動速度重新校準餘下步行時間。有蓋、陰影及室內比例在加入經核實的行人路段資料前，仍屬透明標示的代理估算。",
     "nativeMapTitle": "已預留原生地圖介面",
     "nativeMapBody": "共用行程引擎已可使用；iOS 交接文件說明如何以 Apple MapKit 取代此備用畫面。",
     "openAppleMaps": "以 Apple 地圖開啟",
@@ -196,19 +166,13 @@
     "open": "開啟實時行程"
   },
   "location": {
+    "poorAccuracy": "本次定位誤差約 ±{{meters}} 米，已略過。請重新定位或在地圖選點。",
     "errors": {
       "denied": "未取得定位權限。",
       "timedOut": "12 秒內未能確認你的位置。",
       "unavailable": "暫時無法取得定位資料。",
-      "failed": "未能取得你的位置。"
-    }
-  },
-  "weather": {
-    "rain": {
-      "none": "乾燥",
-      "light": "微雨",
-      "moderate": "有雨",
-      "heavy": "大雨"
+      "failed": "未能取得你的位置。",
+      "inaccurate": "定位精度不足或位置已過期，請重新定位或在地圖選點。"
     }
   },
   "providers": {

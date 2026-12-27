@@ -9,7 +9,7 @@ import type {
 // Static snapshot produced by scripts/fetch-transit-data.js
 import positions from '@/src/data/mtr_positions.json';
 import mtrRowsJson from '@/src/data/mtr_stations.json';
-import { mtrDepartureTime } from './mtrTime';
+import { mtrDepartureTime, trainServes } from './mtrTime';
 import { fetchJson } from './http';
 
 const API = 'https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php';
@@ -135,7 +135,7 @@ export const mtrProvider: TransitProvider = {
     return { stops, links };
   },
 
-  async fetchETA(stopId: string, route: string): Promise<ETA[]> {
+  async fetchETA(stopId: string, route: string, routeVariant?: string): Promise<ETA[]> {
     const line = mtrApiLine(route);
     const json = await scheduleJson(line, stopId);
     const block = json?.data?.[`${line}-${stopId}`];
@@ -144,12 +144,14 @@ export const mtrProvider: TransitProvider = {
       const bound = direction === 'UP' ? 'O' : 'I';
       for (const t of block?.[direction] || []) {
         const eta = mtrDepartureTime(t);
-        if (!eta) continue;
+        if (!eta || Date.parse(eta) < Date.now() ||
+          !trainServes(line, bound, routeVariant, stopId, t.dest)) continue;
         out.push({
           route,
           bound,
           stopId,
           eta,
+          destCode: t.dest,
           provider: 'MTR',
         });
       }

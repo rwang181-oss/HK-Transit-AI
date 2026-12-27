@@ -70,7 +70,7 @@ const destination = { lat: 22.32, lng: 114.12, name: 'End' };
       position: { lat: 22.3, lng: 114.1 },
       accuracyMeters: 5,
       speedMps: 1.8,
-      timestampMs: 1_000_000,
+      timestampMs: Date.now(),
     });
     assert.deepEqual(useNavigationStore.getState().currentPosition, { lat: 22.3, lng: 114.1 },
       'a shared location sample must update live journey timing and position');

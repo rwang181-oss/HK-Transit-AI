@@ -1,21 +1,18 @@
+import { mapWithConcurrency } from '../../utils/asyncPool';
+import { estimateWalk } from './pedestrian';
+import { priceJourney, interchangeWalk } from './timing';
+import { applyJourneyPolicy } from '../planner/routePolicies';
+import { combineServices, withJointDepartures } from './joint';
+import { canWalk, walkingChoice } from './choices';
 import type { JourneyPolicy } from '../model/types';
 import type { ProviderId } from '../providers/types';
 import { createRequestCache } from '../../utils/requestCache';
-import { fetchGmbStopEta } from '../providers/gmbParser';
-import { mtrDepartureTime } from '../providers/mtrTime';
-import { parseKmbServiceType } from '../providers/kmbServiceVariant';
+import { requestArrivals, validArrivals } from '../realtime/stopArrivals';
 import { selectDepartureEstimate } from '../realtime/departureSelector';
 import { loadTransitNetwork } from './loader';
 import { planFastJourney } from './fastPlanner';
-import {
-  refineJourneyOptions,
-  type RefineJourneyDependencies,
-} from './refinePlanner';
-import type {
-  IndexedJourneyOption,
-  JourneyIndexBundle,
-  JourneyPoint,
-} from './types';
+import { refineJourneyOptions, type RefineJourneyDependencies } from './refinePlanner';
+import type { IndexedJourneyOption, JourneyIndexBundle, JourneyPoint } from './types';
 
 const DEFAULT_WAIT_MINUTES: Record<ProviderId, number> = {
   KMB: 8,
@@ -41,7 +38,7 @@ export interface ProgressiveJourneySession {
 }
 
 export interface ProgressivePlannerDeps {
-  via?:string[];
+  via?: string[];
   departureMs?: number;
   loadIndex?: () => Promise<JourneyIndexBundle>;
   planFast?: (
@@ -59,6 +56,7 @@ export interface ProgressivePlannerDeps {
     deps: RefineJourneyDependencies
   ) => Promise<IndexedJourneyOption[]>;
   refinementDeps?: RefineJourneyDependencies;
+  onWalkReady?: (walk: IndexedJourneyOption) => void;
   onUpdate?: RefineJourneyDependencies['onUpdate'];
   isActive?: RefineJourneyDependencies['isActive'];
 }
@@ -80,62 +78,14 @@ async function fetchJsonWithTimeout(
   try {
     const response = await fetchImpl(url, {
       signal: controller.signal,
-      cache: 'default',
+      cache: 'no-store',
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) throw new Error(`ETA request failed: ${response.status}`);
-    return response.json();
+    return await response.json();
   } finally {
     clearTimeout(timer);
   }
-}
-
-async function fetchLightweightEta(
-  fetchImpl: typeof fetch,
-  providerId: ProviderId,
-  stopId: string,
-  route: string,
-  variant?: string,
-  stopSeq?: number
-): Promise<LightweightEtaRow[]> {
-  if (providerId === 'KMB') {
-    const payload = await fetchJsonWithTimeout(
-      fetchImpl,
-      `https://data.etabus.gov.hk/v1/transport/kmb/eta/${encodeURIComponent(stopId)}/${encodeURIComponent(route)}/${parseKmbServiceType(variant)}`
-    ) as { data?: Array<{ eta?: string; dir?: 'O' | 'I' }> };
-    return (payload.data || [])
-      .filter((row) => Boolean(row.eta))
-      .map((row) => ({ eta: row.eta!, bound: row.dir }));
-  }
-
-  if (providerId === 'CTB') {
-    const payload = await fetchJsonWithTimeout(
-      fetchImpl,
-      `https://rt.data.gov.hk/v2/transport/citybus/eta/ctb/${encodeURIComponent(stopId)}/${encodeURIComponent(route)}`
-    ) as { data?: Array<{ eta?: string; dir?: 'O' | 'I' }> };
-    return (payload.data || [])
-      .filter((row) => Boolean(row.eta))
-      .map((row) => ({ eta: row.eta!, bound: row.dir }));
-  }
-
-  if (providerId === 'MTR') {
-    const payload = await fetchJsonWithTimeout(
-      fetchImpl,
-      `https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php?line=${encodeURIComponent(route)}&sta=${encodeURIComponent(stopId)}`
-    ) as {
-      data?: Record<string, { UP?: Array<{ time?: string; valid?: string }>; DOWN?: Array<{ time?: string; valid?: string }> }>;
-    };
-    const block = payload.data?.[`${route}-${stopId}`];
-    return [
-      ...(block?.UP || []).map(mtrDepartureTime).filter(Boolean).map((eta) => ({ eta, bound: 'O' as const })),
-      ...(block?.DOWN || []).map(mtrDepartureTime).filter(Boolean).map((eta) => ({ eta, bound: 'I' as const })),
-    ];
-  }
-
-  if (providerId === 'GMB' && stopSeq) {
-    return fetchGmbStopEta(url => fetchJsonWithTimeout(fetchImpl, url), route, stopId, stopSeq);
-  }
-  throw new Error('Missing boarding sequence');
 }
 
 /**
@@ -163,7 +113,8 @@ export function createProductionRefinementDeps(
     stopId,
     walkMinutes,
     variant,
-    stopSeq
+    stopSeq,
+    alightStopId
   ) => {
     const requestedAtMs = now();
     const fallbackHeadway = DEFAULT_WAIT_MINUTES[providerId];
@@ -172,7 +123,7 @@ export function createProductionRefinementDeps(
       return {
         ...selected,
         status: 'unavailable' as const,
-        departureAtMs: requestedAtMs + selected.minutes * 60_000,
+        departureAtMs: requestedAtMs + Math.round(selected.minutes * 60_000),
       };
     };
 
@@ -180,19 +131,34 @@ export function createProductionRefinementDeps(
 
     try {
       // Both directions share a response. Each passenger still has a different walk to the platform.
-      const key = [providerId, route, stopId, providerId === 'MTR' ? '' : variant, stopSeq].join(':');
-      const etaRows = await departures.get(key, 15_000, async () => overrides.getProvider
-        ? (await overrides.getProvider(providerId)).fetchETA(stopId, route, variant)
-        : fetchLightweightEta(fetchImpl, providerId, stopId, route, variant, stopSeq));
-      const liveMinutes = etaRows
-        .filter((row) => !row.bound || row.bound === bound)
-        .map((row) => Math.ceil((new Date(row.eta).getTime() - requestedAtMs) / 60_000))
-        .filter((minutes) => Number.isFinite(minutes) && minutes >= 0)
-        .sort((a, b) => a - b);
+      const query = {
+        provider: providerId,
+        route,
+        bound,
+        stopId,
+        routeVariant: variant,
+        stopSeq,
+        alightStopId,
+      };
+      const key = [
+        providerId,
+        route,
+        stopId,
+        providerId === 'MTR' && !overrides.getProvider ? '' : variant,
+        providerId === 'GMB' ? stopSeq : undefined,
+      ].join(':');
+      const etaRows = await departures.get(key, 15_000, async () =>
+        overrides.getProvider
+          ? (await overrides.getProvider(providerId)).fetchETA(stopId, route, variant)
+          : requestArrivals(query, (url) => fetchJsonWithTimeout(fetchImpl, url))
+      );
+      const liveMinutes = validArrivals(etaRows, query, requestedAtMs).map(
+        (row) => (Date.parse(row.eta) - requestedAtMs) / 60_000
+      );
       const selected = selectDepartureEstimate(liveMinutes, walkMinutes, fallbackHeadway);
       return {
         ...selected,
-        departureAtMs: requestedAtMs + selected.minutes * 60_000,
+        departureAtMs: requestedAtMs + Math.round(selected.minutes * 60_000),
       };
     } catch {
       return unavailableFallback();
@@ -209,8 +175,8 @@ export function nextHongKongDeparture(input: string, now = Date.now()): number |
   if (!match) return null;
   const offset = 8 * 3600000;
   const day = 24 * 3600000;
-  const midnight = Math.floor((now + offset) / day)*day - offset;
-  const time = midnight + (Number(match[1])*60 + Number(match[2])) * 60000;
+  const midnight = Math.floor((now + offset) / day) * day - offset;
+  const time = midnight + (Number(match[1]) * 60 + Number(match[2])) * 60000;
   return time < now ? time + day : time;
 }
 
@@ -221,27 +187,131 @@ export function createProgressiveJourneySession(
   deps: ProgressivePlannerDeps = {}
 ): ProgressiveJourneySession {
   const loadIndex = deps.loadIndex || (() => loadTransitNetwork());
-  const planFast = deps.planFast || ((index, origin, destination, choice) =>
-    planFastJourney(index, origin, destination, choice, { nowMs: deps.departureMs, via:deps.via }));
+  const planFast =
+    deps.planFast ||
+    ((index, origin, destination, choice) =>
+      planFastJourney(index, origin, destination, choice, { nowMs: deps.departureMs, via: deps.via }));
   const refine = deps.refine || refineJourneyOptions;
   const refinementDeps = {
-    ...(deps.refinementDeps || createProductionRefinementDeps({now:()=>deps.departureMs??Date.now()})),
+    ...(deps.refinementDeps || createProductionRefinementDeps({ now: () => deps.departureMs ?? Date.now() })),
     ...(deps.departureMs != null && { now: () => deps.departureMs!, scheduled: true }),
-    ...(deps.via && {via:deps.via}),
+    ...(deps.via && { via: deps.via }),
     ...(deps.onUpdate && { onUpdate: deps.onUpdate }),
     ...(deps.isActive && { isActive: deps.isActive }),
   };
 
   const indexPromise = loadIndex();
-  const initial = indexPromise.then((index) => planFast(index, from, to, policy));
+  const includeWalk = !deps.planFast && !deps.refine && !deps.via?.length && canWalk(from, to);
+  const initial = indexPromise.then(async (index) => {
+    const rows = planFast(index, from, to, policy);
+    if (deps.planFast) return rows;
+    const transit = combineServices(index, rows);
+    if (!includeWalk) return transit;
+    const walk = await walkingChoice(index, from, to, refinementDeps.now?.() ?? Date.now(), async (a, b) =>
+      estimateWalk(a, b)
+    );
+    return applyJourneyPolicy([walk, ...transit], policy);
+  });
   const refined = initial.then(async (initialOptions) => {
     // Give the consumer of `initial` a chance to render before Stage 2 starts.
     await Promise.resolve();
     const index = await indexPromise;
-    return refine(index, initialOptions, from, to, policy, refinementDeps);
+    if (deps.refine) return refine(index, initialOptions, from, to, policy, refinementDeps);
+    const now = refinementDeps.now?.() ?? Date.now();
+    const [rows, walk] = await Promise.all([
+      refine(
+        index,
+        initialOptions.filter((o) => !o.walkOnly),
+        from,
+        to,
+        policy,
+        {
+          ...refinementDeps,
+          fetchDeparture: withJointDepartures(index, refinementDeps.fetchDeparture),
+        }
+      ),
+      includeWalk
+        ? walkingChoice(index, from, to, now, refinementDeps.routeWalking).then((row) => {
+            if (deps.isActive?.() !== false) deps.onWalkReady?.(row);
+            return row;
+          })
+        : undefined,
+    ]);
+    if (deps.isActive?.() === false) return [];
+    return combineServices(index, applyJourneyPolicy(walk ? [walk, ...rows] : rows, policy));
   });
 
   // Both promises share the index failure. A caller may stop after initial rejects.
   void refined.catch(() => undefined);
   return { initial, refined };
+}
+
+// Reprice only visible choices. Reuse the routed walking legs instead of
+// re-running the network search or changing the passenger's reading order.
+export async function refreshJourneyTimes(
+  rows: IndexedJourneyOption[],
+  from: JourneyPoint,
+  to: JourneyPoint,
+  update: (id: string, value: IndexedJourneyOption | null) => void,
+  active: () => boolean,
+  deps: RefineJourneyDependencies = createProductionRefinementDeps(),
+  load: () => Promise<JourneyIndexBundle> = loadTransitNetwork
+) {
+  const index = await load();
+  const fetchNext = withJointDepartures(index, deps.fetchDeparture);
+  const now = deps.now || Date.now;
+  await mapWithConcurrency(rows, 4, async (row) => {
+    if (!active()) return;
+    if (row.walkOnly) {
+      const delta = now() - row.departureAtMs;
+      const w = row.arrivalWindow;
+      update(row.id, {
+        ...row,
+        departureAtMs: row.departureAtMs + delta,
+        arrivalWindow: {
+          ...w,
+          estimatedArrivalMs: w.estimatedArrivalMs + delta,
+          earliestArrivalMs: w.earliestArrivalMs + delta,
+          latestArrivalMs: w.latestArrivalMs + delta,
+        },
+      });
+      return;
+    }
+    const rides = row.itinerary.legs.filter((l) => l.kind === 'ride');
+    const first = rides[0];
+    if (!first || !row.access || !row.egress) return;
+    const time = now();
+    const stopSeq = first.fromSeq == null ? undefined : first.fromSeq + 1;
+    const departure =
+      first.provider === 'LRT' || first.provider === 'PTRAM'
+        ? undefined
+        : await fetchNext(
+            first.provider,
+            first.route,
+            first.bound,
+            row.boardStopId,
+            row.access.minutes,
+            first.routeVariant,
+            stopSeq,
+            first.alightStopId
+          );
+    if (!active()) return;
+    const transfers = rides
+      .slice(1)
+      .map(
+        (leg, i) =>
+          row.itinerary.legs.find(
+            (t) => t.kind === 'transfer' && t.fromHubId === rides[i].toHubId && t.toHubId === leg.fromHubId
+          )?.walk ?? interchangeWalk(index, rides[i], leg)
+      );
+    update(
+      row.id,
+      priceJourney(index, from, to, rides, time, {
+        access: row.access,
+        egress: row.egress,
+        transfers,
+        departure,
+      })
+    );
+  });
 }

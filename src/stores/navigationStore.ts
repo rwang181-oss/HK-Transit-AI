@@ -1,7 +1,7 @@
 import { create } from 'zustand';
+import { isUsableLocationSample } from '../journey/realtime/locationQuality';
 import { useLocationStore, type LocationSample, type LocationStatus } from './locationStore';
-import type { EtaStatus, JourneyOption, TripPoint } from '@/src/stores/journeyStore';
-import type { IndexedJourneyOption } from '@/src/journey/index/types';
+import type { IndexedJourneyOption as NavigationJourneyOption, JourneyPoint as TripPoint } from '@/src/journey/index/types';
 import {
   createWalkingSpeedState,
   estimateRemainingWalkMinutes,
@@ -25,7 +25,12 @@ import {
 
 export type { NavigationPhase } from '@/src/journey/realtime/navigationProgress';
 
-type NavigationJourneyOption = JourneyOption | IndexedJourneyOption;
+type EtaStatus = NavigationJourneyOption['waitStatus'];
+
+interface DepartureBatch {
+  times: number[];
+  updatedAt: number;
+}
 
 interface NavigationState {
   phase: NavigationPhase;
@@ -44,6 +49,8 @@ interface NavigationState {
   stop: () => void;
   retryLocation: () => Promise<void>;
   advancePhase: () => void;
+  tick: () => void;
+  setDepartures: (departures: number[]) => void;
 }
 
 interface LiveTiming {
@@ -89,7 +96,8 @@ function calculateLiveTiming(
   destination: TripPoint,
   position: { lat: number; lng: number } | null,
   speed: WalkingSpeedState,
-  nowMs = Date.now()
+  nowMs: number,
+  predictions: DepartureBatch | null
 ): LiveTiming {
   const segment = resolveRemainingNavigationSegments(
     { phase, activeLegIndex },
@@ -136,23 +144,18 @@ function calculateLiveTiming(
   const fallbackHeadwayMinutes = isLaterBoarding
     ? TRANSFER_HEADWAY_MINUTES[currentRide?.provider] ?? option.fallbackHeadwayMinutes
     : option.fallbackHeadwayMinutes;
-  const dynamicDeparture = isLaterBoarding
-    ? {
-        ...estimateDynamicDeparture({
-          nowMs,
-          departureAtMs: phaseStartedAtMs + (currentRide?.waitMinutes == null
-            ? fallbackHeadwayMinutes : segment.accessTransferMinutes + currentRide.waitMinutes) * 60_000,
-          walkMinutes: boardingWalkMinutes,
-          fallbackHeadwayMinutes,
-        }),
-        status: 'estimated' as const,
-      }
-    : estimateDynamicDeparture({
-        nowMs,
-        departureAtMs: option.departureAtMs,
-        walkMinutes: boardingWalkMinutes,
-        fallbackHeadwayMinutes: option.fallbackHeadwayMinutes,
-      });
+  const baseTime = isLaterBoarding
+    ? phaseStartedAtMs + (currentRide?.waitMinutes == null
+      ? fallbackHeadwayMinutes : segment.accessTransferMinutes + currentRide.waitMinutes) * 60_000
+    : option.departureAtMs;
+  const dynamicDeparture = estimateDynamicDeparture({
+    nowMs,
+    departureAtMs: baseTime,
+    walkMinutes: boardingWalkMinutes,
+    fallbackHeadwayMinutes,
+    departures: predictions?.times,
+  });
+  const fresh = predictions && predictions.times.length && nowMs - predictions.updatedAt <= 60_000;
   const currentRideMinutes = currentRide?.minutes || 0;
   const totalTransferCount = Math.max(0, rideLegs.length - 1);
   const laterRides = rideLegs.slice(activeLegIndex + 1);
@@ -224,74 +227,28 @@ function calculateLiveTiming(
       ? dynamicDeparture.catchable
       : true,
     departureStatus: phase === 'walkingToTransit' || phase === 'walkingTransfer' || phase === 'waiting'
-      ? option.waitStatus==='live' ? dynamicDeparture.status : option.waitStatus
+      ? fresh ? dynamicDeparture.status : 'estimated'
       : option.waitStatus,
   };
 }
 
 export const useNavigationStore = create<NavigationState>((set, get) => {
-  const applySample = (sample: LocationSample, expectedGeneration: number) => {
-    if (expectedGeneration !== navigationGeneration) return;
-    const position = sample.position;
-    const current = get();
-    if (!current.option || !current.destination) return;
+  let departures: DepartureBatch | null = null;
+  let previousSample: LocationSample | null = null;
+  let confirmationAt: number | null = null;
 
-    const nowMs = sample.timestampMs || Date.now();
-    const updatedSpeed = updateWalkingSpeed(current.speed, {
-      speedMps: sample.speedMps,
-      accuracyMeters: sample.accuracyMeters,
-      timestampMs: nowMs,
-    });
-    let phase = current.phase;
-    let activeLegIndex = current.activeLegIndex;
-    const phaseStartedAtMs = current.phaseStartedAtMs || nowMs;
-    const target = resolveNavigationTarget(
-      { phase, activeLegIndex },
-      current.option.itinerary.legs,
-      current.destination
-    );
-
-    if (
-      (phase === 'walkingToTransit' || phase === 'walkingTransfer') &&
-      target &&
-      remainingFootpathMeters(activeWalk(current.option,phase,activeLegIndex), position,target) <= 35
-    ) {
-      const progress = advanceNavigationProgress(
-        { phase, activeLegIndex },
-        current.option.itinerary.legs
-      );
-      phase = progress.phase;
-      activeLegIndex = progress.activeLegIndex;
-    }
-    if (
-      phase === 'walkingToDestination' &&
-      target &&
-      remainingFootpathMeters(current.option.egress, position,target) <= 25
-    ) {
-      const progress = advanceNavigationProgress(
-        { phase, activeLegIndex },
-        current.option.itinerary.legs
-      );
-      phase = progress.phase;
-      activeLegIndex = progress.activeLegIndex;
-    }
-
+  // GPS, service predictions and the foreground clock share one timing calculation.
+  const update = (changes: Partial<NavigationState> = {}) => {
+    const current = { ...get(), ...changes };
+    const { phase, activeLegIndex, option, destination, currentPosition, speed } = current;
+    if (!option || !destination || phase === 'idle') return;
+    const nowMs = Date.now();
     const timing = calculateLiveTiming(
-      phase,
-      activeLegIndex,
-      phaseStartedAtMs,
-      current.option,
-      current.destination,
-      position,
-      updatedSpeed,
-      nowMs
+      phase, activeLegIndex, current.phaseStartedAtMs ?? nowMs,
+      option, destination, currentPosition, speed, nowMs, departures
     );
     set({
-      phase,
-      activeLegIndex,
-      phaseStartedAtMs,
-      currentPosition: position,
-      speed: updatedSpeed,
+      ...changes,
       liveArrival: timing.arrival,
       liveWaitMinutes: timing.waitMinutes,
       liveCatchable: timing.catchable,
@@ -299,120 +256,151 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     });
   };
 
+  const applySample = (sample: LocationSample, expectedGeneration: number) => {
+    if (expectedGeneration !== navigationGeneration) return;
+    const current = get();
+    const { option, destination, phase, activeLegIndex } = current;
+    if (!option || !destination || phase === 'arrived') return;
+    if (!isUsableLocationSample(sample)) {
+      confirmationAt = null;
+      return;
+    }
+    const age = Date.now() - sample.timestampMs;
+    const { position, accuracyMeters, timestampMs } = sample;
+    // Ignore duplicates and implausible jumps during a walking stage. Do not
+    // apply a pedestrian speed limit to a train or a bus.
+    if (previousSample) {
+      const seconds = (timestampMs - previousSample.timestampMs) / 1_000;
+      if (seconds <= 0) return;
+      const previous = previousSample.position;
+      const moved = haversineMeters(previous.lat, previous.lng, position.lat, position.lng);
+      if (phase !== 'riding' && seconds < 30 &&
+          moved > seconds * 5 + accuracyMeters + (previousSample.accuracyMeters ?? 0) + 10) {
+        confirmationAt = null;
+        return;
+      }
+    }
+    previousSample = sample;
+    const walking = phase === 'walkingToDestination' || phase === 'walkingToTransit' || phase === 'walkingTransfer';
+    const speed = walking ? updateWalkingSpeed(current.speed, sample) : current.speed;
+    const target = resolveNavigationTarget({ phase, activeLegIndex }, option.itinerary.legs, destination);
+    const radius = phase === 'walkingToDestination' ? 25 : 35;
+    const close = walking && target && accuracyMeters <= radius && age <= 15_000 &&
+      remainingFootpathMeters(activeWalk(option, phase, activeLegIndex), position, target) <= radius;
+
+    // A single fix, even a precise-looking one, must not mark a user as arrived.
+    const confirmed = close && confirmationAt != null &&
+      timestampMs - confirmationAt >= 1_000 && timestampMs - confirmationAt <= 30_000;
+    if (!close || confirmed) confirmationAt = null;
+    else if (confirmationAt === null || timestampMs - confirmationAt > 30_000) confirmationAt = timestampMs;
+    const progress = confirmed
+      ? advanceNavigationProgress({ phase, activeLegIndex }, option.itinerary.legs)
+      : { phase, activeLegIndex };
+    update({ ...progress, currentPosition: position, speed, error: null });
+    if (progress.phase === 'arrived') stopLocation();
+  };
+
+  const stopLocation = () => {
+    if (unsubscribeLocation) {
+      unsubscribeLocation();
+      unsubscribeLocation = null;
+      useLocationStore.getState().stopTracking();
+    }
+    confirmationAt = null;
+    previousSample = null;
+  };
+
   return {
-  phase: 'idle',
-  activeLegIndex: 0,
-  phaseStartedAtMs: null,
-  option: null,
-  destination: null,
-  currentPosition: null,
-  speed: createWalkingSpeedState(),
-  liveArrival: null,
-  liveWaitMinutes: 0,
-  liveCatchable: true,
-  liveDepartureStatus: 'estimated',
-  error: null,
+    phase: 'idle',
+    activeLegIndex: 0,
+    phaseStartedAtMs: null,
+    option: null,
+    destination: null,
+    currentPosition: null,
+    speed: createWalkingSpeedState(),
+    liveArrival: null,
+    liveWaitMinutes: 0,
+    liveCatchable: true,
+    liveDepartureStatus: 'estimated',
+    error: null,
 
-  start: async (option, destination) => {
-    unsubscribeLocation?.();
-    unsubscribeLocation = null;
-    useLocationStore.getState().stopTracking();
-    const generation = ++navigationGeneration;
-    const phase: NavigationPhase = 'walkingToTransit';
-    const activeLegIndex = 0;
-    const phaseStartedAtMs = Date.now();
-    const speed = createWalkingSpeedState();
-    const timing = calculateLiveTiming(
-      phase,
-      activeLegIndex,
-      phaseStartedAtMs,
-      option,
-      destination,
-      null,
-      speed,
-      phaseStartedAtMs
-    );
-    set({
-      phase,
-      activeLegIndex,
-      phaseStartedAtMs,
-      option,
-      destination,
-      currentPosition: null,
-      speed,
-      liveArrival: timing.arrival,
-      liveWaitMinutes: timing.waitMinutes,
-      liveCatchable: timing.catchable,
-      liveDepartureStatus: timing.departureStatus,
-      error: null,
-    });
+    start: async (option, destination) => {
+      stopLocation();
+      departures = option.waitStatus === 'live' && option.checkedAtMs != null
+        ? { times: [option.departureAtMs], updatedAt: option.checkedAtMs } : null;
+      const generation = ++navigationGeneration;
+      update({
+        phase: option.itinerary.legs.some(leg => leg.kind === 'ride') ? 'walkingToTransit' : 'walkingToDestination',
+        activeLegIndex: 0,
+        phaseStartedAtMs: Date.now(),
+        option,
+        destination,
+        currentPosition: null,
+        speed: createWalkingSpeedState(),
+        error: null,
+      });
+      unsubscribeLocation = useLocationStore.getState().subscribeSamples((sample) => applySample(sample, generation));
+      await useLocationStore.getState().startTracking();
+      if (generation !== navigationGeneration) return;
+      set({ error: navigationErrorForLocationStatus(useLocationStore.getState().status) });
+    },
 
-    unsubscribeLocation = useLocationStore.getState().subscribeSamples((sample) => applySample(sample, generation));
-    await useLocationStore.getState().startTracking();
-    if (generation !== navigationGeneration) return;
-    set({ error: navigationErrorForLocationStatus(useLocationStore.getState().status) });
-  },
+    stop: () => {
+      navigationGeneration += 1;
+      stopLocation();
+      departures = null;
+      set({
+        phase: 'idle',
+        activeLegIndex: 0,
+        phaseStartedAtMs: null,
+        option: null,
+        destination: null,
+        currentPosition: null,
+        speed: createWalkingSpeedState(),
+        liveArrival: null,
+        liveWaitMinutes: 0,
+        liveCatchable: true,
+        liveDepartureStatus: 'estimated',
+        error: null,
+      });
+    },
 
-  stop: () => {
-    navigationGeneration += 1;
-    unsubscribeLocation?.();
-    unsubscribeLocation = null;
-    useLocationStore.getState().stopTracking();
-    set({
-      phase: 'idle',
-      activeLegIndex: 0,
-      phaseStartedAtMs: null,
-      option: null,
-      destination: null,
-      currentPosition: null,
-      speed: createWalkingSpeedState(),
-      liveArrival: null,
-      liveWaitMinutes: 0,
-      liveCatchable: true,
-      liveDepartureStatus: 'estimated',
-      error: null,
-    });
-  },
+    retryLocation: async () => {
+      if (!get().option || get().phase === 'arrived') return;
+      const generation = navigationGeneration;
+      confirmationAt = null;
+      previousSample = null;
+      await useLocationStore.getState().retryTracking();
+      if (generation !== navigationGeneration) return;
+      set({ error: navigationErrorForLocationStatus(useLocationStore.getState().status) });
+    },
 
-  retryLocation: async () => {
-    const current = get();
-    if (!current.option || !current.destination) return;
-    const generation = navigationGeneration;
-    await useLocationStore.getState().retryTracking();
-    if (generation !== navigationGeneration) return;
-    set({ error: navigationErrorForLocationStatus(useLocationStore.getState().status) });
-  },
+    tick: () => {
+      if (get().phase !== 'arrived') update();
+    },
 
-  advancePhase: () => {
-    const current = get();
-    if (!current.option || !current.destination) return;
-    const progress = advanceNavigationProgress(
-      { phase: current.phase, activeLegIndex: current.activeLegIndex },
-      current.option.itinerary.legs
-    );
-    const nowMs = Date.now();
-    const phaseStartedAtMs = progress.phase === 'riding' || progress.phase === 'walkingTransfer'
-      ? nowMs
-      : current.phaseStartedAtMs ?? nowMs;
-    const timing = calculateLiveTiming(
-      progress.phase,
-      progress.activeLegIndex,
-      phaseStartedAtMs,
-      current.option,
-      current.destination,
-      current.currentPosition,
-      current.speed,
-      nowMs
-    );
-    set({
-      phase: progress.phase,
-      activeLegIndex: progress.activeLegIndex,
-      phaseStartedAtMs,
-      liveArrival: timing.arrival,
-      liveWaitMinutes: timing.waitMinutes,
-      liveCatchable: timing.catchable,
-      liveDepartureStatus: timing.departureStatus,
-    });
-  },
+    setDepartures: (times) => {
+      const { phase } = get();
+      if (phase !== 'walkingToTransit' && phase !== 'walkingTransfer' && phase !== 'waiting') return;
+      const now = Date.now();
+      const valid = times.filter(ms => Number.isFinite(ms) && ms >= now).sort((a,b) => a-b);
+      // On failure retain the last reference time as an estimate, never as live data.
+      departures = valid.length ? { times: valid, updatedAt: now }
+        : { times: departures?.times ?? [], updatedAt: -Infinity };
+      update();
+    },
+
+    advancePhase: () => {
+      const current = get();
+      if (!current.option || !current.destination) return;
+      const progress = advanceNavigationProgress(current, current.option.itinerary.legs);
+      confirmationAt = null;
+      previousSample = null;
+      if (progress.phase === 'riding' || progress.phase === 'walkingTransfer') departures = null;
+      const phaseStartedAtMs = progress.phase === 'riding' || progress.phase === 'walkingTransfer'
+        ? Date.now() : current.phaseStartedAtMs;
+      update({ phase: progress.phase, activeLegIndex: progress.activeLegIndex, phaseStartedAtMs });
+      if (progress.phase === 'arrived') stopLocation();
+    },
   };
 });

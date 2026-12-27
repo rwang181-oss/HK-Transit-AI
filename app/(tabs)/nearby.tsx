@@ -1,177 +1,115 @@
 import { useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, Pressable, StyleSheet } from 'react-native';
-import { useRouter } from 'expo-router';
+import { View, Text, ScrollView, Pressable, StyleSheet, ActivityIndicator } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isUsableLocationSample, useLocationStore } from '@/src/stores/locationStore';
-import { useRouteStore } from '@/src/stores/routeStore';
-import { fetchStopETA, type Stop } from '@/src/services/kmbAPI';
-import {
-  NearbyStopCard,
-  type NearbyRouteAction,
-} from '@/src/components/NearbyStopCard';
-import { cleanStopName } from '@/src/journey/graph/stopMerger';
-import { mapWithConcurrency } from '@/src/utils/asyncPool';
+import { NearbyStopCard } from '@/src/components/NearbyStopCard';
+import { useForegroundTimer } from '@/src/hooks/useForegroundTimer';
+import { loadTransitNetwork } from '@/src/journey/index/loader';
+import { nearbyHubs, NEARBY_RADIUS_METERS } from '@/src/journey/index/nearby';
+import type { JourneyIndexBundle } from '@/src/journey/index/types';
 import { COLORS } from '@/src/utils/constants';
 
-function haversine(
-  lat1: number,
-  lng1: number,
-  lat2: number,
-  lng2: number
-): number {
-  const R = 6_371_000;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLng = ((lng2 - lng1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLng / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
+const PAGE_SIZE = 5;
 
 export default function NearbyScreen() {
   const { t, i18n } = useTranslation();
-  const isEN = i18n.language === 'en';
-  const router = useRouter();
-  const {
-    latestSample,
-    requestError,
-    loading,
-    locateOnce,
-    retryLocate: retry,
-  } = useLocationStore();
-  const { stops, loadRouteData } = useRouteStore();
-  const [routesByStop, setRoutesByStop] = useState<Record<string, NearbyRouteAction[]>>({});
-  const usableSample = isUsableLocationSample(latestSample) ? latestSample : null;
+  const en = i18n.language === 'en';
+  const { latestSample, rejectedAccuracyMeters, requestError, loading, locateOnce, locateIfGranted } = useLocationStore();
+  const [, checkAge] = useState(0);
+  const [index, setIndex] = useState<JourneyIndexBundle | null>(null);
+  const [indexError, setIndexError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [limit, setLimit] = useState(PAGE_SIZE);
 
-  useEffect(() => {
-    void loadRouteData();
-  }, [loadRouteData]);
-
-  const nearbyStops = useMemo<Array<Stop & { distance: number }>>(() => {
-    if (!usableSample) return [];
-    return stops
-      .map((stop) => ({
-        ...stop,
-        distance: haversine(
-          usableSample.position.lat,
-          usableSample.position.lng,
-          stop.lat,
-          stop.long
-        ),
-      }))
-      .sort((a, b) => a.distance - b.distance)
-      .slice(0, 10);
-  }, [stops, usableSample]);
-
-  const nearbyStopKey = nearbyStops.map((stop) => stop.stop).join(',');
-
+  useForegroundTimer(() => {
+    checkAge(n => n + 1);
+    void locateIfGranted();
+  }, 30_000);
   useEffect(() => {
     let cancelled = false;
-    if (!nearbyStops.length) return undefined;
-
-    void mapWithConcurrency(nearbyStops, 3, async (stop) => {
-      const etas = await fetchStopETA(stop.stop).catch(() => []);
-      const seen = new Set<string>();
-      const routes: NearbyRouteAction[] = [];
-      for (const eta of etas) {
-        const bound = eta.dir === 'I' ? 'I' : 'O';
-        const serviceType = Number(eta.service_type) || 1;
-        const key = `${eta.route}:${bound}:${serviceType}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        routes.push({
-          route: eta.route,
-          bound,
-          serviceType,
-          destEn: eta.dest_en || '',
-          destTc: eta.dest_tc || '',
-        });
-      }
-      if (!cancelled) {
-        setRoutesByStop((current) => ({ ...current, [stop.stop]: routes }));
-      }
-      return routes;
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [nearbyStopKey]);
-
-  const locationFailed = requestError !== null;
-
-  if (locationFailed && !loading) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.message}>{t(`location.errors.${requestError}`)}</Text>
-        <Pressable style={styles.button} onPress={() => void retry()}>
-          <Text style={styles.buttonText}>{t('common.retry')}</Text>
-        </Pressable>
-      </View>
+    setIndexError(false);
+    void loadTransitNetwork().then(
+      (network) => { if (!cancelled) setIndex(network); },
+      () => { if (!cancelled) setIndexError(true); }
     );
-  }
+    return () => { cancelled = true; };
+  }, [attempt]);
 
-  if (!usableSample && !loading) {
+  const sample = isUsableLocationSample(latestSample) ? latestSample : null;
+  const stops = useMemo(() => index && sample ? nearbyHubs(index, sample.position) : [], [index, sample]);
+  const locationMessage = requestError === 'inaccurate' && rejectedAccuracyMeters ?
+    t('location.poorAccuracy',{meters:rejectedAccuracyMeters}) :
+    requestError ? t(`location.errors.${requestError}`)
+    : latestSample && !sample ? t('location.errors.inaccurate') : t('nearby.locationPrompt');
+
+  const locate = (
+    <Pressable accessibilityRole="button" style={styles.button} disabled={loading}
+      onPress={() => { setLimit(PAGE_SIZE); void locateOnce(); }}>
+      {loading ? <ActivityIndicator color={COLORS.jade} /> : (
+        <Text style={styles.buttonText}>
+          {sample ? (en ? 'Locate again' : '重新定位') : requestError ? t('common.retry') : t('nearby.findNearby')}
+        </Text>
+      )}
+    </Pressable>
+  );
+
+  if (!sample) {
     return (
       <View style={styles.center}>
-        <Text style={styles.message}>{t('nearby.locationPrompt')}</Text>
-        <Pressable style={styles.button} onPress={() => void locateOnce()}>
-          <Text style={styles.buttonText}>{t('nearby.findNearby')}</Text>
-        </Pressable>
-      </View>
-    );
-  }
-
-  if (loading || !usableSample) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.message}>{t('nearby.loading')}</Text>
+        <Text style={styles.message}>{loading ? t('nearby.loading') : locationMessage}</Text>
+        {locate}
       </View>
     );
   }
 
   return (
     <ScrollView style={styles.list} contentContainerStyle={styles.content}>
-      {nearbyStops.map((stop) => (
-        <NearbyStopCard
-          key={stop.stop}
-          stopName={cleanStopName(isEN ? stop.name_en : stop.name_tc)}
-          distance={stop.distance}
-          routes={routesByStop[stop.stop] || []}
-          onRoutePress={(route) => {
-            router.push(
-              `/eta/${route.route}?bound=${route.bound}&stopId=${stop.stop}&serviceType=${route.serviceType}`
-            );
-          }}
-        />
-      ))}
+      <View style={styles.toolbar}>
+        <View style={styles.meta}>
+          <Text style={styles.range}>{en ? 'Within' : '直線距離'} {NEARBY_RADIUS_METERS} m{en ? ' · straight line' : ' 內'}</Text>
+          <Text style={styles.accuracy}>{requestError ? (en ? 'Last fix · ' : '上次定位 · ') : ''}{t('navigation.locationAccuracy', { meters: Math.round(sample.accuracyMeters) })}</Text>
+        </View>
+        {locate}
+      </View>
+      {requestError && !loading ? <Text style={styles.warning}>{locationMessage}</Text> : null}
+      {indexError ? (
+        <View style={styles.center}>
+          <Text style={styles.message}>{en ? 'Could not load nearby stops.' : '未能載入附近車站。'}</Text>
+          <Pressable style={styles.button} accessibilityRole="button" onPress={() => setAttempt(n => n + 1)}>
+            <Text style={styles.buttonText}>{t('common.retry')}</Text>
+          </Pressable>
+        </View>
+      ) : !index ? (
+        <ActivityIndicator color={COLORS.jade} />
+      ) : !stops.length ? (
+        <Text style={styles.message}>{t('nearby.noStops')}</Text>
+      ) : (
+        <>
+          {stops.slice(0, limit).map(({ hub, distance }) => (
+            <NearbyStopCard key={hub.id} hub={hub} distance={distance} index={index} />
+          ))}
+          {stops.length > limit ? (
+            <Pressable accessibilityRole="button" style={styles.button} onPress={() => setLimit(n => n + PAGE_SIZE)}>
+              <Text style={styles.buttonText}>{en ? 'More stops' : '更多車站'} ({limit}/{stops.length})</Text>
+            </Pressable>
+          ) : null}
+        </>
+      )}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  center: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 32,
-    backgroundColor: COLORS.bgSystem,
-  },
-  message: {
-    fontSize: 16,
-    color: COLORS.textSecondary,
-    textAlign: 'center',
-    marginBottom: 16,
-  },
-  button: {
-    backgroundColor: COLORS.hkRed,
-    paddingHorizontal: 22,
-    paddingVertical: 11,
-    borderRadius: 12,
-  },
-  buttonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '600' },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, backgroundColor: COLORS.bgSystem },
+  message: { fontSize: 16, color: COLORS.textSecondary, textAlign: 'center', marginVertical: 18 },
+  warning: { color: '#92400E', marginHorizontal: 16, marginBottom: 10 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 10 },
+  meta: { flex: 1, marginRight: 8 },
+  range: { fontSize: 14, fontWeight: '600', color: COLORS.ink },
+  accuracy: { color: COLORS.textSecondary, fontSize: 12, marginTop: 3 },
+  button: { minHeight: 44, minWidth: 88, backgroundColor: '#DEF3EF', paddingHorizontal: 14, borderRadius: 12,
+    alignItems: 'center', justifyContent: 'center', alignSelf: 'center' },
+  buttonText: { color: COLORS.jade, fontSize: 15, fontWeight: '600' },
   list: { flex: 1, backgroundColor: COLORS.bgSystem },
-  content: { paddingVertical: 8, width: '100%', maxWidth: 680, alignSelf: 'center' },
+  content: { paddingBottom: 16, width: '100%', maxWidth: 680, alignSelf: 'center' },
 });

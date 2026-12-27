@@ -16,18 +16,10 @@ const mockLocationState = {
   get requestError() { return mockRequestError; },
   requestPermission: jest.fn(async () => false),
   getPosition: jest.fn(async () => undefined),
+  locateIfGranted: jest.fn(async () => null),
   locateOnce: jest.fn(async () => undefined),
   retryLocate: jest.fn(async () => undefined),
 };
-const mockWeatherState = {
-  weather: {
-    temperatureC: null,
-    uvIndex: null,
-    rainIntensity: 'none',
-  },
-  refresh: jest.fn(async () => undefined),
-};
-
 jest.mock('react-native', () => {
   const ReactModule = jest.requireActual('react');
   const host = (name: string) => ReactModule.forwardRef((props: any, ref: any) =>
@@ -59,8 +51,8 @@ jest.mock('react-i18next', () => ({
   }),
 }));
 
-jest.mock('@/src/stores/journeyStore', () => ({
-  useJourneyStore: (selector: (state: any) => unknown) => selector({ searchAny: mockSearchAny }),
+jest.mock('@/src/journey/search/searchAny', () => ({
+  searchAny: (...args: any[]) => (mockSearchAny as any)(...args),
 }));
 
 jest.mock('@/src/stores/mapPickerStore', () => ({
@@ -74,10 +66,6 @@ jest.mock('@/src/stores/locationStore', () => {
   );
   return { useLocationStore };
 });
-
-jest.mock('@/src/stores/weatherStore', () => ({
-  useWeatherStore: () => mockWeatherState,
-}));
 
 jest.mock('@/src/utils/i18n', () => ({
   changeLanguage: jest.fn(async () => undefined),
@@ -103,6 +91,15 @@ describe('JourneyScreen origin input', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('prefills a granted position without opening the permission prompt', async () => {
+    mockLocationState.locateIfGranted.mockResolvedValueOnce({position: mockPosition} as never);
+    let renderer: TestRenderer.ReactTestRenderer;
+    await act(async () => { renderer = TestRenderer.create(<JourneyScreen />); });
+    expect(renderer!.root.findAllByType(TextInput)[0].props.value).toBe('journey.myLocation');
+    expect(mockLocationState.locateOnce).not.toHaveBeenCalled();
+    act(() => renderer!.unmount());
   });
 
   it('keeps a manual origin edit instead of restoring My Location', () => {

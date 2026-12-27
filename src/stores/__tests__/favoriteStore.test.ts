@@ -26,7 +26,7 @@ function hasFavoriteRoutes(value: unknown): value is { favoriteRoutes: FavoriteR
 
 describe('favorite route persistence', () => {
   beforeEach(() => {
-    useFavoriteStore.setState({ favoriteRoutes: [] });
+    useFavoriteStore.setState({ favoriteRoutes: [], favoriteStops: [] });
   });
 
   it('migrates a version-1 KMB service-type variant without losing its detail identity', async () => {
@@ -56,6 +56,28 @@ describe('favorite route persistence', () => {
 
     expect(useFavoriteStore.getState().favoriteRoutes).toHaveLength(2);
     expect(useFavoriteStore.getState().isRouteFavorited(ctbFavorite)).toBe(true);
+  });
+
+  it('retains each visit on a circular route and removes only the chosen visit', () => {
+    const first: FavoriteRoute = { ...legacyRoute, provider: 'CTB', route:'14', stopId:'002304', stopSeq:22 };
+    const later = { ...first, stopSeq:33 };
+    const state = useFavoriteStore.getState();
+    state.addRoute(first);
+    state.addRoute(later);
+    expect(useFavoriteStore.getState().favoriteRoutes).toHaveLength(2);
+    state.removeRoute(first);
+    expect(state.isRouteFavorited(later)).toBe(true);
+    expect(state.isRouteFavorited(first)).toBe(false);
+  });
+
+  it('treats legacy stops as KMB and allows equal stop IDs from another provider', () => {
+    const stop = { stopId:'42', name_en:'Central', name_tc:'中環' };
+    const state = useFavoriteStore.getState();
+    state.addStop(stop);
+    state.addStop({ ...stop, provider:'CTB' });
+    state.removeStop(stop.stopId, 'CTB');
+    expect(state.isStopFavorited(stop.stopId, 'KMB')).toBe(true);
+    expect(state.isStopFavorited(stop.stopId, 'CTB')).toBe(false);
   });
 
   it('normalizes newly saved KMB service-type variants into the route identity', () => {

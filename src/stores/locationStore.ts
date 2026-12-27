@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import * as Location from 'expo-location';
+import { isUsableLocationSample, type LocationSample, type LocationPosition } from '../journey/realtime/locationQuality';
+export { isUsableLocationSample, type LocationSample, type LocationPosition };
 
 export type LocationStatus =
   | 'idle'
@@ -8,22 +10,11 @@ export type LocationStatus =
   | 'tracking'
   | 'denied'
   | 'timedOut'
+  | 'inaccurate'
   | 'unavailable'
   | 'failed';
 
-export type LocationError = 'denied' | 'timedOut' | 'unavailable' | 'failed';
-
-export interface LocationPosition {
-  lat: number;
-  lng: number;
-}
-
-export interface LocationSample {
-  position: LocationPosition;
-  accuracyMeters: number | null;
-  speedMps: number | null;
-  timestampMs: number;
-}
+export type LocationError = 'denied' | 'timedOut' | 'unavailable' | 'failed' | 'inaccurate';
 
 type SampleListener = (sample: LocationSample) => void;
 
@@ -33,9 +24,11 @@ interface LocationState {
   status: LocationStatus;
   error: LocationError | null;
   requestError: LocationError | null;
+  rejectedAccuracyMeters: number | null;
   permissionGranted: boolean;
   loading: boolean;
   locateOnce: () => Promise<LocationSample | null>;
+  locateIfGranted: () => Promise<LocationSample | null>;
   startTracking: () => Promise<LocationSample | null>;
   stopTracking: () => void;
   retryLocate: () => Promise<LocationSample | null>;
@@ -44,8 +37,6 @@ interface LocationState {
 }
 
 const FIRST_FIX_TIMEOUT_MS = 12_000;
-const LAST_KNOWN_MAX_AGE_MS = 60_000;
-const LAST_KNOWN_MAX_ACCURACY_METERS = 100;
 const listeners = new Set<SampleListener>();
 let subscription: Location.LocationSubscription | null = null;
 let acquisitionGeneration = 0;
@@ -62,19 +53,8 @@ function toSample(location: Location.LocationObject): LocationSample {
     },
     accuracyMeters: location.coords.accuracy ?? null,
     speedMps: location.coords.speed ?? null,
-    timestampMs: location.timestamp || Date.now(),
+    timestampMs: location.timestamp,
   };
-}
-
-export function isUsableLocationSample(
-  sample: LocationSample | null,
-  nowMs = Date.now()
-): sample is LocationSample {
-  if (!sample) return false;
-  const ageMs = nowMs - sample.timestampMs;
-  const accuracy = sample.accuracyMeters;
-  return ageMs >= 0 && ageMs <= LAST_KNOWN_MAX_AGE_MS &&
-    typeof accuracy === 'number' && accuracy <= LAST_KNOWN_MAX_ACCURACY_METERS;
 }
 
 function isRecentAccurateLocation(location: Location.LocationObject | null): location is Location.LocationObject {
@@ -82,6 +62,10 @@ function isRecentAccurateLocation(location: Location.LocationObject | null): loc
 }
 
 function classifyFailure(error: unknown): LocationError {
+  const code = (error as { code?: number })?.code;
+  if (code === 1) return 'denied';
+  if (code === 2) return 'unavailable';
+  if (code === 3) return 'timedOut';
   const message = String(error).toLowerCase();
   return message.includes('unavailable') || message.includes('provider')
     ? 'unavailable'
@@ -118,7 +102,9 @@ function waitForCurrentPosition(): Promise<Location.LocationObject | null> {
     };
     settlePendingAcquisition = finish;
     pendingTimeout = setTimeout(() => finish(null), FIRST_FIX_TIMEOUT_MS);
-    Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
+    // Expo Web forwards browser options. Override its unlimited default cache age.
+    const options = { accuracy: Location.Accuracy.High, maximumAge: 0, timeout: FIRST_FIX_TIMEOUT_MS };
+    Location.getCurrentPositionAsync(options)
       .then(finish)
       .catch((error) => {
         if (settled) return;
@@ -140,6 +126,7 @@ export const useLocationStore = create<LocationState>((set, get) => {
     set({
       position: sample.position,
       latestSample: sample,
+      rejectedAccuracyMeters: null,
       status: nextStatus,
       error: null,
       loading: nextStatus === 'requesting' || nextStatus === 'locating',
@@ -147,9 +134,9 @@ export const useLocationStore = create<LocationState>((set, get) => {
     notify(sample);
   };
 
-  const requestAndLocate = async (tracking: boolean): Promise<LocationSample | null> => {
+  const requestAndLocate = async (tracking: boolean, granted: boolean): Promise<LocationSample | null> => {
     const activeTracking = subscription !== null;
-    set({ requestError: null });
+    set({ requestError: null, rejectedAccuracyMeters: null });
     if (!tracking && activeTracking && isUsableLocationSample(get().latestSample)) {
       return get().latestSample;
     }
@@ -161,23 +148,27 @@ export const useLocationStore = create<LocationState>((set, get) => {
     if (!activeTracking || tracking) set({ status: 'requesting', error: null, loading: true });
 
     try {
-      const permission = await Location.requestForegroundPermissionsAsync();
+      // Browser getCurrentPosition handles permission and location together.
+      // Asking through Expo first would perform a second, untimed lookup and
+      // block browsers that support geolocation without the Permissions API.
+      const browser = typeof window !== 'undefined' && Boolean(window.navigator?.geolocation);
+      const permission = browser || granted ? { status: 'granted' } : await Location.requestForegroundPermissionsAsync();
       if (requestGeneration !== acquisitionGeneration) return null;
       if (permission.status !== 'granted') {
         set({ requestError: 'denied' });
         if (!activeTracking || tracking) {
-          set({ permissionGranted: false, status: 'denied', error: 'denied', loading: false });
+          set({ permissionGranted: false, latestSample: null, position: null, status: 'denied', error: 'denied', loading: false });
         }
         return null;
       }
       if (!activeTracking || tracking) {
-        set({ permissionGranted: true, status: 'locating', error: null, loading: true });
+        set({ permissionGranted: !browser || granted, status: 'locating', error: null, loading: true });
       }
 
       try {
         const lastKnown = await Location.getLastKnownPositionAsync();
         if (requestGeneration !== acquisitionGeneration) return null;
-        if (isRecentAccurateLocation(lastKnown) && (!activeTracking || tracking)) {
+        if (!tracking && !activeTracking && (!browser || granted) && isRecentAccurateLocation(lastKnown)) {
           publish(toSample(lastKnown), 'locating');
         }
       } catch {
@@ -191,6 +182,9 @@ export const useLocationStore = create<LocationState>((set, get) => {
         if (requestGeneration !== acquisitionGeneration) return null;
         const status = classifyFailure(error);
         set({ requestError: status });
+        if (status === 'denied' && (!activeTracking || tracking)) {
+          set({ permissionGranted: false, latestSample: null, position: null });
+        }
         if (!activeTracking || tracking) set({ status, error: status, loading: false });
         return null;
       }
@@ -202,22 +196,55 @@ export const useLocationStore = create<LocationState>((set, get) => {
       }
 
       const currentSample = toSample(current);
+      set({ permissionGranted: true });
+      if (!isUsableLocationSample(currentSample)) {
+        const radius = currentSample.accuracyMeters;
+        set({ requestError: 'inaccurate', rejectedAccuracyMeters:
+          radius != null && Number.isFinite(radius) && radius > 100 ? Math.round(radius) : null });
+        if (!activeTracking || tracking) set({ status: 'inaccurate', error: 'inaccurate', loading: false });
+        return null;
+      }
       if (!activeTracking || tracking) publish(currentSample, tracking ? 'locating' : 'idle');
+      else if (currentSample.timestampMs >= (get().latestSample?.timestampMs ?? 0)) {
+        // One-shot refresh while the watcher has fallen behind. Keep its
+        // subscription and avoid overwriting a newer fix received in flight.
+        publish(currentSample, 'tracking');
+      }
       if (!tracking) return currentSample;
 
       try {
         const requestTrackingGeneration = trackingGeneration;
-        const nextSubscription = await Location.watchPositionAsync(
-          {
-            accuracy: Location.Accuracy.Balanced,
-            timeInterval: 5_000,
-            distanceInterval: 5,
-          },
-          (location) => {
-            if (requestTrackingGeneration !== trackingGeneration) return;
-            publish(toSample(location), 'tracking');
+        const onError = (error: unknown) => {
+          if (requestTrackingGeneration !== trackingGeneration) return;
+          const status = classifyFailure(error);
+          set({ status, error: status, loading: false });
+        };
+        const onPosition = (location: Location.LocationObject) => {
+          if (requestTrackingGeneration !== trackingGeneration) return;
+          const sample = toSample(location);
+          if (!isUsableLocationSample(sample)) {
+            set({ error: 'inaccurate' });
+            return;
           }
-        );
+          if (sample.timestampMs < (get().latestSample?.timestampMs ?? 0)) return;
+          publish(sample, 'tracking');
+        };
+        // On web the Expo watcher does not forward errors or map accuracy to enableHighAccuracy.
+        let nextSubscription: Location.LocationSubscription;
+        if (typeof window !== 'undefined' && window.navigator?.geolocation) {
+          const geo = window.navigator.geolocation;
+          const id = geo.watchPosition(
+            (p) => onPosition({ coords: p.coords, timestamp: p.timestamp }),
+            onError,
+            { enableHighAccuracy: true, timeout: FIRST_FIX_TIMEOUT_MS, maximumAge: 0 }
+          );
+          nextSubscription = { remove: () => geo.clearWatch(id) };
+        } else {
+          nextSubscription = await Location.watchPositionAsync(
+            { accuracy: Location.Accuracy.High, timeInterval: 5_000, distanceInterval: 5 },
+            onPosition, onError
+          );
+        }
         if (requestGeneration !== acquisitionGeneration || requestTrackingGeneration !== trackingGeneration) {
           nextSubscription.remove();
           return null;
@@ -241,7 +268,7 @@ export const useLocationStore = create<LocationState>((set, get) => {
     }
   };
 
-  const enqueueAcquisition = (tracking: boolean): Promise<LocationSample | null> => {
+  const enqueueAcquisition = (tracking: boolean, granted = false): Promise<LocationSample | null> => {
     const existing = tracking ? pendingTrack : pendingLocate;
     if (existing) return existing;
 
@@ -263,7 +290,7 @@ export const useLocationStore = create<LocationState>((set, get) => {
           if (!tracking && pendingLocate === operation) pendingLocate = null;
           operationQueue.shift()?.();
         };
-        void requestAndLocate(tracking)
+        void requestAndLocate(tracking, granted)
           .then(
             (result) => {
               finish();
@@ -289,15 +316,32 @@ export const useLocationStore = create<LocationState>((set, get) => {
     status: 'idle',
     error: null,
     requestError: null,
+    rejectedAccuracyMeters: null,
     permissionGranted: false,
     loading: false,
     locateOnce: () => enqueueAcquisition(false),
+    locateIfGranted: async () => {
+      const lifecycle = lifecycleGeneration;
+      const permission = await Location.getForegroundPermissionsAsync().catch(() => null);
+      if (lifecycle !== lifecycleGeneration) return null;
+      if (permission?.status === 'denied' && !subscription && !get().loading && get().permissionGranted) {
+        set({ permissionGranted: false, latestSample: null, position: null, requestError: 'denied' });
+      }
+      const sample = get().latestSample;
+      if (get().permissionGranted && !get().requestError && isUsableLocationSample(sample) && Date.now() - sample.timestampMs < 15_000) {
+        return sample;
+      }
+      if (permission?.status !== 'granted') return null;
+      return enqueueAcquisition(false, true);
+    },
     startTracking: () => enqueueAcquisition(true),
     stopTracking: () => {
       lifecycleGeneration += 1;
       acquisitionGeneration += 1;
       trackingGeneration += 1;
       cancelPendingAcquisition();
+      pendingTrack = null;
+      pendingLocate = null;
       stopSubscription();
       set({ status: 'idle', error: null, requestError: null, loading: false });
     },

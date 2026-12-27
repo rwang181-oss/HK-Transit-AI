@@ -9,13 +9,14 @@ declare module 'react' {
   export function useEffect(effect: any, deps?: any[]): void;
   export function useMemo<T>(factory: () => T, deps: any[]): T;
   export function useRef<T>(value: T): { current: T };
-  export function useState<T>(value: T): [T, (value: T | ((previous: T) => T)) => void];
+  export function useState<T>(value?: T | (() => T)): [T, (value: T | ((previous: T) => T)) => void];
 }
 declare module 'react-native' {
   export type View = any;
   export const ActivityIndicator: any;
   export const Linking: any;
   export const Modal: any;
+  export const AppState: any;
   export const Platform: any;
   export const Pressable: any;
   export const RefreshControl: any;
@@ -28,6 +29,8 @@ declare module 'react-native' {
 }
 declare module 'expo-router' {
   export const Stack: any;
+  export const Redirect: any;
+  export const useFocusEffect: any;
   export const Tabs: any;
   export function useLocalSearchParams<T>(): T;
   export function useRouter(): any;
@@ -35,6 +38,9 @@ declare module 'expo-router' {
 declare module 'expo-status-bar' { export const StatusBar: any; }
 declare module 'expo-location' {
   export const Accuracy: any;
+  export const getForegroundPermissionsAsync: any;
+  export const getLastKnownPositionAsync: any;
+  export type LocationObject = any;
   export type LocationSubscription = any;
   export const requestForegroundPermissionsAsync: any;
   export const watchPositionAsync: any;

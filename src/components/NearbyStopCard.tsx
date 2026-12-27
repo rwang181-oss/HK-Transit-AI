@@ -1,102 +1,40 @@
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { useMemo } from 'react';
+import { View, Text, StyleSheet } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { COLORS } from '@/src/utils/constants';
 import { formatDistance } from '@/src/utils/formatters';
-
-export interface NearbyRouteAction {
-  route: string;
-  bound: 'O' | 'I';
-  serviceType: number;
-  destEn: string;
-  destTc: string;
-}
+import { servicesAtHub } from '@/src/journey/search/routeDetails';
+import type { JourneyIndexBundle, IndexedHub } from '@/src/journey/index/types';
+import { GoogleMapsLink } from '@/src/components/GoogleMapsLink';
+import { StopServices } from './StopServices';
 
 interface NearbyStopCardProps {
-  stopName: string;
+  index: JourneyIndexBundle;
+  hub: IndexedHub;
   distance: number;
-  routes: NearbyRouteAction[];
-  onRoutePress: (r: NearbyRouteAction) => void;
 }
 
-export function NearbyStopCard({
-  stopName,
-  distance,
-  routes,
-  onRoutePress,
-}: NearbyStopCardProps) {
+export function NearbyStopCard({ index, hub, distance }: NearbyStopCardProps) {
+  const { i18n } = useTranslation();
+  const services = useMemo(() => servicesAtHub(index, hub), [index, hub]);
+  const name = i18n.language === 'en' ? hub.name_en || hub.name_tc : hub.name_tc || hub.name_en;
   return (
     <View style={styles.card}>
       <View style={styles.header}>
-        <Text style={styles.name} numberOfLines={1}>
-          {stopName}
-        </Text>
+        <Text style={styles.name}>{name}</Text>
         <Text style={styles.distance}>{formatDistance(distance)}</Text>
       </View>
-      {routes.length === 0 ? (
-        <Text style={styles.empty}>—</Text>
-      ) : (
-        <View style={styles.routes}>
-          {routes.map((r) => (
-            <Pressable
-              key={`${r.route}-${r.bound}`}
-              style={styles.routeChip}
-              onPress={() => onRoutePress(r)}
-            >
-              <Text style={styles.routeText}>{r.route}</Text>
-            </Pressable>
-          ))}
-        </View>
-      )}
+      <GoogleMapsLink action="walk" destination={hub}
+        label={i18n.language === 'en' ? 'Walk with Google Maps' : 'Google 地圖步行'} />
+      <StopServices services={services} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    backgroundColor: COLORS.bgCard,
-    borderRadius: 16,
-    padding: 14,
-    marginHorizontal: 16,
-    marginVertical: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.06,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  name: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: COLORS.textPrimary,
-    flex: 1,
-    marginRight: 8,
-  },
-  distance: {
-    fontSize: 13,
-    color: COLORS.textSecondary,
-  },
-  routes: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  routeChip: {
-    backgroundColor: COLORS.bgSystem,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderWidth: 1,
-    borderColor: '#E5E5EA',
-  },
-  routeText: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: COLORS.hkRed,
-  },
-  empty: { fontSize: 14, color: COLORS.textSecondary },
+  card: { backgroundColor: COLORS.bgCard, borderRadius: 16, padding: 14, marginHorizontal: 16, marginVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: COLORS.border },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  name: { fontSize: 16, fontWeight: '700', color: COLORS.ink, flex: 1, marginRight: 8 },
+  distance: { fontSize: 13, color: COLORS.textSecondary },
 });

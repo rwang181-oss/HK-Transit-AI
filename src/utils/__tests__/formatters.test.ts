@@ -1,4 +1,4 @@
-import { formatMinutesLeft, formatDistance, getETADisplay } from '../formatters';
+import { formatMinutesLeft, formatDistance } from '../formatters';
 
 describe('formatMinutesLeft', () => {
   it('returns minutes difference from now', () => {
@@ -9,9 +9,11 @@ describe('formatMinutesLeft', () => {
     expect(minutes).toBeLessThanOrEqual(5);
   });
 
-  it('returns 0 for past timestamps', () => {
+  it('does not show expired or invalid timestamps as arriving', () => {
     const past = new Date(Date.now() - 5 * 60 * 1000).toISOString();
-    expect(formatMinutesLeft(past)).toBe(0);
+    expect(formatMinutesLeft(past)).toBeNull();
+    expect(formatMinutesLeft('')).toBeNull();
+    expect(formatMinutesLeft('invalid')).toBeNull();
   });
 
   it('returns 0 for timestamps within 60 seconds', () => {
@@ -35,49 +37,5 @@ describe('formatDistance', () => {
 
   it('handles 0 distance', () => {
     expect(formatDistance(0)).toBe('0 m');
-  });
-});
-
-describe('getETADisplay', () => {
-  it('returns arriving for < 1 minute', () => {
-    const soon = new Date(Date.now() + 30 * 1000).toISOString();
-    const eta = {
-      co: 'KMB',
-      route: '1A',
-      dir: 'O' as const,
-      service_type: 1,
-      seq: 1,
-      dest_en: 'Test',
-      dest_tc: '測試',
-      eta: soon,
-      eta_seq: 1,
-      rmk_en: '',
-      rmk_tc: '',
-      data_timestamp: new Date().toISOString(),
-    };
-    const result = getETADisplay(eta);
-    expect(result.minutes).toBe(0);
-    expect(result.text).toBe('Arriving');
-  });
-
-  it('returns minutes for >= 1 minute', () => {
-    const future = new Date(Date.now() + 8 * 60 * 1000).toISOString();
-    const eta = {
-      co: 'KMB',
-      route: '1A',
-      dir: 'O' as const,
-      service_type: 1,
-      seq: 1,
-      dest_en: 'Test',
-      dest_tc: '測試',
-      eta: future,
-      eta_seq: 1,
-      rmk_en: '',
-      rmk_tc: '',
-      data_timestamp: new Date().toISOString(),
-    };
-    const result = getETADisplay(eta);
-    expect(result.minutes).toBeGreaterThanOrEqual(7);
-    expect(result.text).toMatch(/\d+ min/);
   });
 });
