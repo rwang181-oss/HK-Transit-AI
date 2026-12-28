@@ -68,6 +68,16 @@ if (!fs.existsSync(indexHtml)) {
 }
 
 let html = fs.readFileSync(indexHtml, 'utf8');
+// Expo's single-page export uses its own HTML shell instead of app/+html.tsx.
+// Replace its viewport before writing both the homepage and the deep-link fallback.
+const viewport = /<meta\b[^>]*\bname=["']viewport["'][^>]*>/gi;
+if (html.match(viewport)?.length !== 1) {
+  throw new Error('Expected exactly one viewport in the Expo web export.');
+}
+html = html.replace(viewport, '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />');
+if (!/\bname=["']apple-mobile-web-app-capable["']/i.test(html)) {
+  html = html.replace('</head>', '<meta name="apple-mobile-web-app-capable" content="yes" /></head>');
+}
 const escapedBuildId = buildId
   .replaceAll('&', '&amp;')
   .replaceAll('"', '&quot;')

@@ -1,5 +1,6 @@
-import { Pressable, Text } from 'react-native';
+import { Platform, Pressable, Text } from 'react-native';
 import { Tabs } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { changeLanguage } from '@/src/utils/i18n';
 import { COLORS } from '@/src/utils/constants';
@@ -8,9 +9,19 @@ function TabIcon({ symbol, active }: { symbol: string; active: boolean }) {
   return <Text style={{ fontSize: 17, opacity: active ? 1 : 0.55 }}>{symbol}</Text>;
 }
 
+function tabBarSpacing(bottomInset: number) {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return { minHeight: 58 };
+  const homeScreen = (window.navigator as Navigator & { standalone?: boolean }).standalone ||
+    window.matchMedia?.('(display-mode: standalone) and (pointer: coarse)').matches;
+  // Some home-screen launches report a zero inset. Keep the entire tap row above the gesture area.
+  const paddingBottom = 6 + Math.max(bottomInset, homeScreen ? 34 : 0);
+  return { height: 58 + paddingBottom, paddingBottom };
+}
+
 export default function TabLayout() {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
+  const insets = useSafeAreaInsets();
 
   return (
     <Tabs
@@ -21,7 +32,7 @@ export default function TabLayout() {
         tabBarStyle: {
           backgroundColor: COLORS.bgCard,
           borderTopColor: COLORS.border,
-          minHeight: 58,
+          ...tabBarSpacing(insets.bottom),
           paddingTop: 5,
         },
         headerStyle: { backgroundColor: COLORS.bgSystem },

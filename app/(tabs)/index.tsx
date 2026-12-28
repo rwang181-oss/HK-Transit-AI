@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -479,7 +480,12 @@ export default function JourneyScreen() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: COLORS.bgSystem },
+  safeArea: {
+    flex: 1,
+    backgroundColor: COLORS.bgSystem,
+    // The tab bar already reserves the bottom inset on web.
+    ...Platform.select({ web: { paddingBottom: 0 } }),
+  },
   container: { flex: 1 },
   content: { paddingBottom: 20 },
   page: { width: '100%', maxWidth: 680, alignSelf: 'center' },

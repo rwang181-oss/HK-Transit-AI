@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { buildJourneyIndex, loadProjectTopologies } = require('../../scripts/build-journey-index.cjs');
 const { createProgressiveJourneySession } = require('../../.core-test-dist/journey/index/progressivePlanner');
 const { runsNear, expectedWait } = require('../../.core-test-dist/journey/index/itinerary');
@@ -106,6 +107,7 @@ test('Citybus patterns preserve departure gaps, split circular trips and skipped
 });
 test('whole-network road profiles preserve bus totals, monotonic stops and plausible express weights', () => {
   const times = require('../../src/data/bus_times.json');
+  const intervals = require('../../src/data/bus_intervals.json');
   let roads = 0,
     city = 0;
   for (const [key, route] of Object.entries(index.routes)) {
@@ -115,13 +117,26 @@ test('whole-network road profiles preserve bus totals, monotonic stops and plaus
     const cumulative = route.cumulativeMinutes;
     if (route.provider === 'CTB' && route.windows?.length) city++;
     if (!road) continue;
-    roads++;
-    assert.equal(road.length, route.hubs.length - 1, key);
+    assert.equal(cumulative.length, route.hubs.length, key);
     assert.ok(road.every((m) => m > 0));
     assert.ok(
       cumulative.every((m, i) => Number.isFinite(m) && (!i || m > cumulative[i - 1])),
       key,
     );
+    // The weekly KMB snapshot can change the stops before the next timetable import.
+    // Check that reroutes reject stale data even when their stop count is unchanged.
+    if (route.provider === 'KMB') {
+      const stops = route.hubs.map((id, i) => route.stopOverrides?.[i] ??
+        index.hubById.get(id).members.find((m) => m.provider === 'KMB').stopId);
+      const signature = createHash('sha256').update(stops.join(',')).digest('hex').slice(0, 16);
+      if (signature !== timing[0]) {
+        assert.equal(route.windows, undefined, key);
+        if (intervals[key]?.[0] !== signature) assert.equal(route.intervals, undefined, key);
+        continue;
+      }
+    }
+    roads++;
+    assert.equal(road.length, route.hubs.length - 1, key);
     if (route.provider !== 'GMB') assert.ok(Math.abs(cumulative.at(-1) - duration) < 0.001, key);
   }
   assert.ok(roads > 3000 && city >= 640);

@@ -27,6 +27,9 @@ declare module 'react-native' {
   export const TextInput: any;
   export const View: any;
 }
+declare module 'react-native-safe-area-context' {
+  export function useSafeAreaInsets(): { top: number; right: number; bottom: number; left: number };
+}
 declare module 'expo-router' {
   export const Stack: any;
   export const Redirect: any;
