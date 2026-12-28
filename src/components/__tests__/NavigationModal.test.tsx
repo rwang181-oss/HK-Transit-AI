@@ -103,6 +103,23 @@ describe('NavigationModal map availability', () => {
     };
   });
 
+  it('shows only measured walking speed, including zero, never the planning default', () => {
+    const { LiveJourneyPanel } = jest.requireActual<typeof import('../LiveJourneyPanel')>('../LiveJourneyPanel');
+    mockNavigationState.liveWaitMinutes = 0;
+    mockNavigationState.speed = { speedMps: 1.25, measuredMps: null, acceptedSamples: 0 };
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(<LiveJourneyPanel embedded />); });
+    expect(renderedText(renderer)).toContain('navigation.speedUnavailable');
+    expect(renderedText(renderer).join('')).not.toContain('km/h');
+    mockNavigationState.speed.measuredMps = 1.5;
+    act(() => renderer.update(<LiveJourneyPanel embedded />));
+    expect(renderedText(renderer)).toContain('5.4 km/h');
+    mockNavigationState.speed.measuredMps = 0;
+    act(() => renderer.update(<LiveJourneyPanel embedded />));
+    expect(renderedText(renderer)).toEqual(expect.arrayContaining(['0.0 km/h', 'navigation.stationary']));
+    act(() => renderer.unmount());
+  });
+
   it('uses separate foreground clocks for countdown and real departures, only fetching before boarding', async () => {
     let renderer: TestRenderer.ReactTestRenderer;
     act(() => {

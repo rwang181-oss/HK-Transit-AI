@@ -1,7 +1,9 @@
 import type { JourneyArrivalWindow } from '@/src/journey/model/types';
 
 export interface WalkingSpeedState {
+  /** Smoothed planning pace, never a measurement for display. */
   speedMps: number;
+  measuredMps: number | null;
   acceptedSamples: number;
   lastTimestampMs: number | null;
 }
@@ -16,36 +18,45 @@ const DEFAULT_SPEED_MPS = 1.25;
 const MIN_WALKING_SPEED_MPS = 0.45;
 const MAX_WALKING_SPEED_MPS = 2.8;
 const MAX_ACCURACY_METERS = 65;
+const SPEED_MAX_AGE_MS = 15_000;
 const SMOOTHING_ALPHA = 0.32;
 
 export function createWalkingSpeedState(initialSpeedMps = DEFAULT_SPEED_MPS): WalkingSpeedState {
   return {
     speedMps: Math.min(MAX_WALKING_SPEED_MPS, Math.max(MIN_WALKING_SPEED_MPS, initialSpeedMps)),
+    measuredMps: null,
     acceptedSamples: 0,
     lastTimestampMs: null,
   };
+}
+
+export function freshWalkingSpeed(state: WalkingSpeedState, nowMs: number): WalkingSpeedState {
+  if (state.lastTimestampMs == null) return state;
+  const age = nowMs - state.lastTimestampMs;
+  return age >= 0 && age <= SPEED_MAX_AGE_MS ? state : createWalkingSpeedState();
 }
 
 export function updateWalkingSpeed(
   state: WalkingSpeedState,
   sample: WalkingSpeedSample
 ): WalkingSpeedState {
-  const speed = sample.speedMps;
-  const accuracy = sample.accuracyMeters;
-  const valid =
-    speed != null &&
-    Number.isFinite(speed) &&
-    speed >= MIN_WALKING_SPEED_MPS &&
-    speed <= MAX_WALKING_SPEED_MPS &&
-    (accuracy == null || accuracy <= MAX_ACCURACY_METERS) &&
-    (state.lastTimestampMs == null || sample.timestampMs > state.lastTimestampMs);
+  const { speedMps: speed, accuracyMeters: accuracy, timestampMs } = sample;
+  if (!Number.isFinite(timestampMs) ||
+      (state.lastTimestampMs != null && timestampMs <= state.lastTimestampMs)) return state;
+  const measuredMps = speed != null && Number.isFinite(speed) && speed >= 0 &&
+    speed <= MAX_WALKING_SPEED_MPS && accuracy != null && accuracy >= 0 &&
+    accuracy <= MAX_ACCURACY_METERS ? speed : null;
+  // A stop is a real reading. Neither a stop nor an unknown speed predicts the pace after resuming.
+  if (measuredMps == null || measuredMps < MIN_WALKING_SPEED_MPS) {
+    return { ...createWalkingSpeedState(), measuredMps, lastTimestampMs: timestampMs };
+  }
 
-  if (!valid) return state;
-
+  const prior = freshWalkingSpeed(state, timestampMs);
   return {
-    speedMps: state.speedMps * (1 - SMOOTHING_ALPHA) + speed * SMOOTHING_ALPHA,
-    acceptedSamples: state.acceptedSamples + 1,
-    lastTimestampMs: sample.timestampMs,
+    speedMps: prior.speedMps * (1 - SMOOTHING_ALPHA) + measuredMps * SMOOTHING_ALPHA,
+    measuredMps,
+    acceptedSamples: prior.acceptedSamples + 1,
+    lastTimestampMs: timestampMs,
   };
 }
 

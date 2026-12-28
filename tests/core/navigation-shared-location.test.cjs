@@ -5,6 +5,9 @@ const Module = require('node:module');
 let sampleListener = null;
 let trackingStarts = 0;
 let trackingStops = 0;
+let trackingError = null;
+const realNow = Date.now;
+let now = 1_000_000;
 const originalLoad = Module._load;
 
 const locationStore = {
@@ -17,6 +20,7 @@ const locationStore = {
       return () => { sampleListener = null; };
     },
     status: 'idle',
+    error: trackingError,
   }),
 };
 
@@ -62,20 +66,51 @@ const destination = { lat: 22.32, lng: 114.12, name: 'End' };
 
 (async () => {
   try {
+    Date.now = () => now;
     await useNavigationStore.getState().start(option, destination);
     assert.equal(trackingStarts, 1, 'navigation must ask the shared location lifecycle to start tracking');
     assert.ok(sampleListener, 'navigation must subscribe to shared samples');
 
     sampleListener({
-      position: { lat: 22.3, lng: 114.1 },
+      position: { lat: 22.304, lng: 114.1 },
       accuracyMeters: 5,
       speedMps: 1.8,
       timestampMs: Date.now(),
     });
-    assert.deepEqual(useNavigationStore.getState().currentPosition, { lat: 22.3, lng: 114.1 },
+    assert.deepEqual(useNavigationStore.getState().currentPosition, { lat: 22.304, lng: 114.1 },
       'a shared location sample must update live journey timing and position');
     assert.ok(useNavigationStore.getState().speed.speedMps > 1.25,
       'navigation must feed shared GPS speed into walking-speed recalibration');
+
+    const nav = useNavigationStore.getState;
+    const report = (speedMps) => {
+      now += 500;
+      sampleListener({ position: { lat: 22.304, lng: 114.1 }, accuracyMeters: 5, speedMps, timestampMs: now });
+    };
+    assert.equal(nav().speed.measuredMps, 1.8);
+    report(1.6);
+    assert.equal(nav().liveArrival.confidence, 'live');
+    report(0);
+    assert.equal(nav().speed.measuredMps, 0);
+    assert.equal(nav().liveArrival.confidence, 'estimated');
+    assert.ok(Number.isFinite(nav().liveArrival.remainingMinutes));
+    await nav().start(option, destination);
+    assert.equal(nav().speed.measuredMps, null);
+    report(1.4);
+    now += 16_000;
+    nav().tick();
+    assert.equal(nav().speed.measuredMps, null, 'a stalled watcher cannot leave a speed on screen');
+    report(1.4);
+    trackingError = 'inaccurate';
+    nav().tick();
+    assert.equal(nav().speed.measuredMps, null);
+    trackingError = null;
+    report(1.4);
+    await nav().retryLocation();
+    assert.equal(nav().speed.measuredMps, null);
+    report(1.4);
+    nav().advancePhase();
+    assert.equal(nav().speed.measuredMps, null);
 
     const stopsBefore = trackingStops;
     useNavigationStore.getState().stop();
@@ -83,6 +118,7 @@ const destination = { lat: 22.32, lng: 114.12, name: 'End' };
     assert.equal(sampleListener, null, 'stopping navigation must unsubscribe from shared samples');
     console.log('navigation-shared-location.test.cjs: PASS');
   } finally {
+    Date.now = realNow;
     Module._load = originalLoad;
     useNavigationStore.getState().stop();
   }

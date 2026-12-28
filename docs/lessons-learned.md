@@ -1,4 +1,4 @@
-# HK Transit AI — Lessons Learned
+# HK Transit — Lessons Learned
 
 本文档记录项目开发过程中遇到的重大技术难题、排查过程与最终方案。供后续接手开发者参考，避免重复踩坑。
 

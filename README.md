@@ -1,10 +1,10 @@
-# HK Transit AI
+# HK Transit
 
 **Local-first, bilingual comfort navigation for Hong Kong pedestrians.**
 
 **為香港行人而設的本地優先、繁體中文／英文舒適出行助手。**
 
-HK Transit AI combines walking estimates, public transport topology, live arrival checks, Hong Kong weather context and foreground GPS speed recalibration. It compares recommended routes, direct routes, routes with at most one transfer, fastest journeys and options with less walking.
+HK Transit combines walking estimates, public transport topology, live arrival checks, Hong Kong weather context and foreground GPS speed recalibration. It compares recommended routes, direct routes, routes with at most one transfer, fastest journeys and options with less walking.
 
 > This handoff is a web MVP and iOS-ready core—not a finished App Store binary. Read [`HANDOFF.md`](HANDOFF.md) and [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) before deployment.
 

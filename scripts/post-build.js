@@ -8,6 +8,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { icon, web } = require('../app.json').expo;
 
 const root = path.join(__dirname, '..');
 const dist = path.join(root, 'dist');
@@ -75,9 +76,29 @@ if (html.match(viewport)?.length !== 1) {
   throw new Error('Expected exactly one viewport in the Expo web export.');
 }
 html = html.replace(viewport, '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />');
-if (!/\bname=["']apple-mobile-web-app-capable["']/i.test(html)) {
-  html = html.replace('</head>', '<meta name="apple-mobile-web-app-capable" content="yes" /></head>');
-}
+// Use the display name for new home-screen shortcuts while keeping the Pages path stable.
+const appIcon = 'apple-touch-icon.png';
+fs.copyFileSync(path.join(root, icon), path.join(dist, appIcon));
+const manifest = {
+  name: web.name,
+  short_name: web.shortName,
+  start_url: BASE + '/',
+  scope: BASE + '/',
+  display: web.display,
+  theme_color: web.themeColor,
+  background_color: web.backgroundColor,
+  icons: [{ src: appIcon, sizes: '1024x1024', type: 'image/png' }],
+};
+fs.writeFileSync(path.join(dist, 'manifest.webmanifest'), JSON.stringify(manifest, null, 2));
+const appName = web.shortName.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+html = html.replace('</head>', `
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="${appName}" />
+    <meta name="application-name" content="${appName}" />
+    <link rel="apple-touch-icon" href="${BASE}/${appIcon}" />
+    <link rel="manifest" href="${BASE}/manifest.webmanifest" />
+  </head>`);
 const escapedBuildId = buildId
   .replaceAll('&', '&amp;')
   .replaceAll('"', '&quot;')

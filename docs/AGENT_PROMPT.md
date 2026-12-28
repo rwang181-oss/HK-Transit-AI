@@ -1,6 +1,6 @@
 # Copy-paste prompt for the receiving agent
 
-You are taking over the HK Transit AI V2 handoff. Read `HANDOFF.md`, `docs/PROJECT_STATUS.md`, `docs/KNOWN_LIMITATIONS.md`, `docs/ARCHITECTURE.md`, `docs/DATA_REFRESH.md` and `docs/DEPLOYMENT.md` before changing code.
+You are taking over the HK Transit V2 handoff. Read `HANDOFF.md`, `docs/PROJECT_STATUS.md`, `docs/KNOWN_LIMITATIONS.md`, `docs/ARCHITECTURE.md`, `docs/DATA_REFRESH.md` and `docs/DEPLOYMENT.md` before changing code.
 
 Work on a new branch and do not replace the current live GitHub Pages site until a preview is approved by the owner.
 

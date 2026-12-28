@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-HK Transit AI is local-first. The web/native client performs journey graph construction, option generation, comfort scoring, ranking, GPS speed smoothing and arrival recalculation. It does not require a project-operated backend.
+HK Transit is local-first. The web/native client performs journey graph construction, option generation, comfort scoring, ranking, GPS speed smoothing and arrival recalculation. It does not require a project-operated backend.
 
 Network requests are limited to public data sources:
 

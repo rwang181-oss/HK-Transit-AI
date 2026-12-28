@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "HK Transit AI",
+    "name": "HK Transit",
     "slug": "hk-transit-ai",
     "version": "2.0.0",
     "orientation": "portrait",
@@ -14,7 +14,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.rwang181.hktransitai",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "HK Transit AI uses your location to plan nearby journeys and recalibrate walking time while the app is open."
+        "NSLocationWhenInUseUsageDescription": "HK Transit uses your location to plan nearby journeys and recalibrate walking time while the app is open."
       }
     },
     "android": {
@@ -26,8 +26,8 @@
     },
     "web": {
       "favicon": "./assets/favicon.png",
-      "name": "HK Transit AI",
-      "shortName": "HK Transit AI",
+      "name": "HK Transit",
+      "shortName": "HK Transit",
       "lang": "zh-HK",
       "themeColor": "#C41230",
       "backgroundColor": "#F4F6F8",
@@ -41,7 +41,7 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Allow HK Transit AI to use your location for nearby journey planning and live walking-time recalibration."
+          "locationWhenInUsePermission": "Allow HK Transit to use your location for nearby journey planning and live walking-time recalibration."
         }
       ]
     ],

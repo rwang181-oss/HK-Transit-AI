@@ -5,6 +5,7 @@ import type { IndexedJourneyOption as NavigationJourneyOption, JourneyPoint as T
 import {
   createWalkingSpeedState,
   estimateRemainingWalkMinutes,
+  freshWalkingSpeed,
   recalculateJourneyEta,
   updateWalkingSpeed,
   type WalkingSpeedState,
@@ -240,15 +241,19 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
   // GPS, service predictions and the foreground clock share one timing calculation.
   const update = (changes: Partial<NavigationState> = {}) => {
     const current = { ...get(), ...changes };
-    const { phase, activeLegIndex, option, destination, currentPosition, speed } = current;
+    const { phase, activeLegIndex, option, destination, currentPosition } = current;
     if (!option || !destination || phase === 'idle') return;
     const nowMs = Date.now();
+    const speed = phase !== get().phase || useLocationStore.getState().error
+      ? createWalkingSpeedState()
+      : freshWalkingSpeed(current.speed, nowMs);
     const timing = calculateLiveTiming(
       phase, activeLegIndex, current.phaseStartedAtMs ?? nowMs,
       option, destination, currentPosition, speed, nowMs, departures
     );
     set({
       ...changes,
+      speed,
       liveArrival: timing.arrival,
       liveWaitMinutes: timing.waitMinutes,
       liveCatchable: timing.catchable,
@@ -277,6 +282,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
       if (phase !== 'riding' && seconds < 30 &&
           moved > seconds * 5 + accuracyMeters + (previousSample.accuracyMeters ?? 0) + 10) {
         confirmationAt = null;
+        update({ speed: createWalkingSpeedState() });
         return;
       }
     }
@@ -370,6 +376,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
       const generation = navigationGeneration;
       confirmationAt = null;
       previousSample = null;
+      update({ speed: createWalkingSpeedState() });
       await useLocationStore.getState().retryTracking();
       if (generation !== navigationGeneration) return;
       set({ error: navigationErrorForLocationStatus(useLocationStore.getState().status) });

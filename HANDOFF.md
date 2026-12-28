@@ -1,4 +1,4 @@
-# HK Transit AI V2 Handoff
+# HK Transit V2 Handoff
 
 This package is prepared for another coding/deployment agent. It contains the complete source tree, local-first comfort-navigation core, bilingual UI, test harness, data refresh script, web/iOS configuration and explicit limitation records.
 

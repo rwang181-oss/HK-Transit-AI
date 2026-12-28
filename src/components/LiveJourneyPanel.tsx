@@ -84,11 +84,14 @@ export function LiveJourneyPanel({ embedded = false }: { embedded?: boolean }) {
 
       {walking && <View style={styles.speedRow}>
         <Text style={styles.speedLabel}>{t('navigation.walkingSpeed')}</Text>
-        <Text style={styles.speedValue}>{(speed.speedMps * 3.6).toFixed(1)} km/h</Text>
+        <Text style={styles.speedValue}>
+          {speed.measuredMps == null ? '—' : `${(speed.measuredMps * 3.6).toFixed(1)} km/h`}
+        </Text>
         <Text style={styles.speedConfidence}>
-          {speed.acceptedSamples >= 2
-            ? t('navigation.recalibrated')
-            : t('navigation.collectingSpeed')}
+          {speed.measuredMps == null ? t('navigation.speedUnavailable')
+            : speed.measuredMps === 0 ? t('navigation.stationary')
+            : speed.acceptedSamples >= 2 ? t('navigation.recalibrated')
+            : t('navigation.estimatedPace')}
         </Text>
       </View>}
 

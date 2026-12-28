@@ -33,6 +33,29 @@ test('walking speed smoothly adapts to valid movement', () => {
   assert.equal(state.acceptedSamples, 2);
 });
 
+test('actual speed is independent of the ETA pace and clears on unreliable readings', () => {
+  let state = realtime.createWalkingSpeedState();
+  const feed = (speedMps, timestampMs, accuracyMeters = 5) => {
+    state = realtime.updateWalkingSpeed(state, { speedMps, accuracyMeters, timestampMs });
+    return state.measuredMps;
+  };
+  assert.equal(state.measuredMps, null);
+  assert.equal(feed(0, 1000), 0);
+  assert.equal(feed(1.5, 2000), 1.5);
+  assert.equal(feed(1.6, 3000), 1.6);
+  assert.equal(state.acceptedSamples, 2);
+  assert.equal(feed(0, 4000), 0);
+  assert.equal(state.acceptedSamples, 0);
+  assert.ok(state.speedMps > 0, 'a stationary reading must never be the ETA divisor');
+  assert.equal(feed(1.8, 3000), 0, 'late sample must not undo the stop');
+  assert.equal(feed(0.3, 5000), 0.3, 'slow movement is still measurable');
+  assert.equal(feed(null, 6000), null);
+  assert.equal(feed(-1, 7000), null);
+  assert.equal(feed(1.6, 8000, 90), null);
+  assert.equal(feed(NaN, 9000), null);
+  assert.equal(feed(10, 10000), null);
+});
+
 test('journey ETA uses observed speed for remaining walking distance', () => {
   const slow = realtime.recalculateJourneyEta({
     nowMs: 0, remainingWalkMeters: 600, walkingSpeedMps: 1,
