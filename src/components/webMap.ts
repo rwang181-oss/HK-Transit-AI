@@ -6,7 +6,7 @@ export function ensureMapStyles() {
   const link = document.createElement('link');
   link.id = 'hk-transit-map-css';
   link.rel = 'stylesheet';
-  link.href = '/HK-Transit-AI/data/journey/leaflet/leaflet.css';
+  link.href = '/HK-Transit/data/journey/leaflet/leaflet.css';
   link.onerror = () => link.remove();
   document.head.appendChild(link);
 }

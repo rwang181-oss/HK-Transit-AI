@@ -7,7 +7,7 @@ import type {
   JourneyIndexMeta,
 } from './types';
 
-const DEFAULT_BASE_PATH = '/HK-Transit-AI/data/journey';
+const DEFAULT_BASE_PATH = '/HK-Transit/data/journey';
 const SHARDS = [
   'meta.json',
   'hubs.json',

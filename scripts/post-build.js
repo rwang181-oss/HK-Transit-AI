@@ -8,12 +8,12 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { icon, web } = require('../app.json').expo;
+const { icon, web, experiments } = require('../app.json').expo;
 
 const root = path.join(__dirname, '..');
 const dist = path.join(root, 'dist');
 const jsDir = path.join(dist, '_expo', 'static', 'js', 'web');
-const BASE = '/HK-Transit-AI';
+const BASE = experiments.baseUrl.replace(/\/$/, '');
 
 if (!fs.existsSync(dist)) {
   console.error('Missing dist directory after Expo export.');
@@ -75,7 +75,9 @@ const viewport = /<meta\b[^>]*\bname=["']viewport["'][^>]*>/gi;
 if (html.match(viewport)?.length !== 1) {
   throw new Error('Expected exactly one viewport in the Expo web export.');
 }
-html = html.replace(viewport, '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />');
+const fitHomeScreen = fs.readFileSync(path.join(__dirname, 'home-screen-fit.js'), 'utf8');
+html = html.replace(viewport, () => `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <script>${fitHomeScreen}</script>`);
 // Use the display name for new home-screen shortcuts while keeping the Pages path stable.
 const appIcon = 'apple-touch-icon.png';
 fs.copyFileSync(path.join(root, icon), path.join(dist, appIcon));
@@ -124,6 +126,20 @@ html = html.replace('<div id="root"></div>',
   '<div id="root"><div role="status" style="margin:auto;text-align:center;font:700 21px system-ui;color:#C41230">HK Transit<br><progress aria-label="Loading" style="width:110px;height:5px;accent-color:#C41230"></progress></div></div>');
 html = html.replace('<script src="' + BASE + '/_expo/static/js/web/entry-',
   '<script fetchpriority="high" src="' + BASE + '/_expo/static/js/web/entry-');
+// Old shortcuts and route links must follow future releases without pinning an old JS bundle.
+if (process.env.GITHUB_REPOSITORY === 'rwang181-oss/HK-Transit-AI') {
+  html = `<!doctype html><html lang="zh-HK"><head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>${appName}</title>
+    ${buildMeta}
+    <script>
+      const target = new URL(location.href);
+      target.pathname = '${BASE}/' + target.pathname.slice('/HK-Transit-AI/'.length);
+      location.replace(target.href);
+    </script>
+  </head><body><a href="${BASE}/">${appName}</a></body></html>`;
+}
 fs.writeFileSync(indexHtml, html);
 
 // 4. SPA fallback must contain the same build metadata.

@@ -19,6 +19,7 @@ for (const testFile of [
   'tests/core/rail-access.test.cjs',
   'tests/core/walking-router.test.cjs',
   'tests/core/version-monitor.test.cjs',
+  'tests/core/home-screen-fit.test.cjs',
   'tests/core/journey-index.test.cjs',
   'tests/core/web-transit.test.cjs',
   'tests/core/cross-district.test.cjs',

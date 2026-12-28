@@ -293,7 +293,7 @@ function tile(key: string) {
     cache.set(key, cached);
     return cached;
   }
-  const pending = dataset<{ edges: Edge[] }>('/HK-Transit-AI/data/footpaths/' + key + '.bin?v=20260916', 5500)
+  const pending = dataset<{ edges: Edge[] }>('/HK-Transit/data/footpaths/' + key + '.bin?v=20260916', 5500)
     .then(data => makeGraph(data.edges));
   cache.set(key, pending);
   void pending.catch(() => {
@@ -361,7 +361,7 @@ type Building = [[number, number, number, number], [number, number][], number[][
 let entrances: Promise<Building[]> | undefined;
 function loadEntrances() {
   if (entrances) return entrances;
-  entrances = dataset<{ buildings: Building[] }>('/HK-Transit-AI/data/entrances.bin?v=20261217', 2200)
+  entrances = dataset<{ buildings: Building[] }>('/HK-Transit/data/entrances.bin?v=20261217', 2200)
     .then(data => {
       if (!Array.isArray(data?.buildings)) throw Error('Invalid entrance data');
       return data.buildings;

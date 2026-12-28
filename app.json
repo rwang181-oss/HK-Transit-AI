@@ -47,7 +47,7 @@
     ],
     "experiments": {
       "typedRoutes": true,
-      "baseUrl": "/HK-Transit-AI/"
+      "baseUrl": "/HK-Transit/"
     }
   }
 }

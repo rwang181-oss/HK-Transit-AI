@@ -1,4 +1,4 @@
-name: Deploy HK Transit AI V2
+name: Deploy HK Transit
 
 on:
   push:

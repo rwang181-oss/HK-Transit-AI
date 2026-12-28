@@ -91,4 +91,4 @@ See [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) for the full list.
 - [`docs/VERIFICATION_REPORT.md`](docs/VERIFICATION_REPORT.md) — checks run and environment limits
 - [`docs/AGENT_PROMPT.md`](docs/AGENT_PROMPT.md) — copy-paste prompt for the next agent
 
-**Repository:** `rwang181-oss/HK-Transit-AI`
+**Repository:** `rwang181-oss/HK-Transit`

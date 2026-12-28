@@ -1,4 +1,4 @@
-name: Verify HK Transit AI
+name: Verify HK Transit
 
 on:
   workflow_dispatch:

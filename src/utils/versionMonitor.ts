@@ -94,7 +94,7 @@ function writeGuard(guard: ReloadGuard): void {
 }
 
 function belongsToProject(value: string | undefined): boolean {
-  return Boolean(value && /hk-transit|HK-Transit-AI/i.test(value));
+  return Boolean(value && /hk-transit/i.test(value));
 }
 
 async function clearOwnedWebCaches(): Promise<void> {
@@ -129,7 +129,7 @@ export function startVersionMonitor(options: VersionMonitorOptions = {}): () => 
   const currentBuildId = options.currentBuildId || readCurrentBuildId();
   if (!validBuildId(currentBuildId)) return () => undefined;
 
-  const basePath = (options.basePath || '/HK-Transit-AI').replace(/\/$/, '');
+  const basePath = (options.basePath || '/HK-Transit').replace(/\/$/, '');
   const intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
   const reloadGuardMs = options.reloadGuardMs ?? DEFAULT_RELOAD_GUARD_MS;
   const fetchImpl = options.fetchImpl || window.fetch.bind(window);

@@ -67,7 +67,7 @@ test('public walk between stations uses entrances, retries a transient tile erro
   global.fetch = async (url, init) => {
     requests.push(url);
     assert.equal(init.cache, 'force-cache');
-    const file = /^\/HK-Transit-AI\/data\/(footpaths\/-?\d+_\d+|entrances)\.bin\?/.exec(url);
+    const file = /^\/HK-Transit\/data\/(footpaths\/-?\d+_\d+|entrances)\.bin\?/.exec(url);
     if (!file) throw Error('External fetch disabled');
     if (requests.length === 1) return new Response('', { status: 503 });
     const bytes = fs.readFileSync(path.join(__dirname, '../../public/data', file[1] + '.bin'));
@@ -82,7 +82,7 @@ test('public walk between stations uses entrances, retries a transient tile erro
   const withoutTiles = createWalkingRouter({ local: async () => null, endpoint: '' });
   const fallback = await withoutTiles.route(station('CEN'), station('HOK'));
   assert.equal(fallback.source, 'estimated');
-  assert.ok(requests.every(url => url.startsWith('/HK-Transit-AI/data/')));
+  assert.ok(requests.every(url => url.startsWith('/HK-Transit/data/')));
 });
 
 test('the station choice retains the boarding sequence and destination, avoiding a parallel train change', async () => {

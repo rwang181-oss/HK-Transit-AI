@@ -24,12 +24,12 @@ The export is written to `dist/`. `scripts/post-build.js` prepares GitHub Pages 
 Serve `dist/` using any static server. Verify that the base path matches the configured repository path:
 
 ```text
-/HK-Transit-AI/
+/HK-Transit/
 ```
 
 Test direct navigation and refresh on:
 
-- `/HK-Transit-AI/`
+- `/HK-Transit/`
 - journey result route
 - ETA detail route
 

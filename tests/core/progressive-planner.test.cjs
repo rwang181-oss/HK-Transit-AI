@@ -93,11 +93,11 @@ test('journey index loader fetches each shard once and reuses the in-flight/cach
   assert.equal(first.meta.schemaVersion, 1);
   assert.equal(first.hubById.get('h2').name_en, 'B');
   assert.deepEqual(calls.sort(), [
-    '/HK-Transit-AI/data/journey/cells.json',
-    '/HK-Transit-AI/data/journey/hubs.json',
-    '/HK-Transit-AI/data/journey/meta.json',
-    '/HK-Transit-AI/data/journey/route-neighbors.json',
-    '/HK-Transit-AI/data/journey/routes.json',
+    '/HK-Transit/data/journey/cells.json',
+    '/HK-Transit/data/journey/hubs.json',
+    '/HK-Transit/data/journey/meta.json',
+    '/HK-Transit/data/journey/route-neighbors.json',
+    '/HK-Transit/data/journey/routes.json',
   ]);
 
   await loader.loadJourneyIndex({ fetchImpl });

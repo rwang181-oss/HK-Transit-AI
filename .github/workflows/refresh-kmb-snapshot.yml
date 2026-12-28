@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   refresh:
+    if: github.repository != 'rwang181-oss/HK-Transit-AI'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
