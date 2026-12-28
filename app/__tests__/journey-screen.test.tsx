@@ -93,6 +93,19 @@ describe('JourneyScreen origin input', () => {
     jest.useRealTimers();
   });
 
+  it('keeps both address inputs readable and able to shrink beside the location controls', () => {
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(<JourneyScreen />); });
+    const fields = renderer.root.findAllByType(TextInput);
+    expect(fields).toHaveLength(2);
+    for (const field of fields) {
+      const style = Object.assign({}, ...[field.props.style].flat());
+      expect(style.fontSize).toBeGreaterThanOrEqual(16);
+      expect(style.minWidth).toBe(0);
+    }
+    act(() => renderer.unmount());
+  });
+
   it('prefills a granted position without opening the permission prompt', async () => {
     mockLocationState.locateIfGranted.mockResolvedValueOnce({position: mockPosition} as never);
     let renderer: TestRenderer.ReactTestRenderer;

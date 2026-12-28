@@ -536,9 +536,11 @@ const styles = StyleSheet.create({
   fieldRow: { flexDirection: 'row', alignItems: 'center' },
   input: {
     flex: 1,
+    // Allow the browser's intrinsic input width to shrink before it crowds the buttons.
+    minWidth: 0,
     minHeight: 45,
     color: COLORS.textPrimary,
-    fontSize: 15,
+    fontSize: 16,
     paddingHorizontal: 10,
     borderRadius: 12,
   },

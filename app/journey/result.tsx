@@ -844,7 +844,7 @@ const styles = StyleSheet.create({
   timeAction: { fontSize: 13, fontWeight: '700', color: COLORS.jade },
   timeLabel: { fontSize: 12, color: COLORS.textSecondary },
   timeInput: {
-    fontSize: 14,
+    fontSize: 16,
     width: 86,
     paddingHorizontal: 11,
     minHeight: 36,

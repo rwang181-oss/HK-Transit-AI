@@ -92,6 +92,12 @@ const manifest = {
 fs.writeFileSync(path.join(dist, 'manifest.webmanifest'), JSON.stringify(manifest, null, 2));
 const appName = web.shortName.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 html = html.replace('</head>', `
+    <style id="hk-transit-viewport">
+      /* Size the first paint before React Native Web mounts. Keep pinch zoom available. */
+      html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+      html, body, #root { margin: 0; width: 100%; min-width: 0; box-sizing: border-box; }
+      #root { height: 100dvh; }
+    </style>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="${appName}" />

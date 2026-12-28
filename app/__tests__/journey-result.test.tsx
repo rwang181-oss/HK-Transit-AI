@@ -127,6 +127,17 @@ describe('Journey results and live updates', () => {
     expect(button).toBeDefined();
     await act(async () => button.props.onPress());
   };
+  it('keeps both result inputs large enough to avoid focus zoom on phones', async () => {
+    const rows = choices();
+    mockPlan.mockReturnValue({ initial: Promise.resolve(rows), refined: Promise.resolve(rows) });
+    await mount();
+    await tap('Filters');
+    await tap('Leave now');
+    for (const accessibilityLabel of ['Departure time', 'Route numbers']) {
+      const input = screen.root.findByProps({ accessibilityLabel });
+      expect(Object.assign({}, ...[input.props.style].flat()).fontSize).toBeGreaterThanOrEqual(16);
+    }
+  });
   it('shows five initially, expands on request and preserves sort through a departure edit', async () => {
     const rows = choices();
     mockPlan.mockReturnValue({ initial: Promise.resolve(rows), refined: Promise.resolve(rows) });
